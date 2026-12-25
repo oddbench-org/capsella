@@ -24,20 +24,26 @@ use std::process::{Command, ExitCode};
 
 use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 
-/// The files that git tracks, relative to `root`, which must be the top of a
-/// checkout: git is not left to look for one further up.
-pub(crate) fn tracked(root: &Path) -> Result<Vec<String>, String> {
+/// What git prints for `root`, which must be the top of a checkout: git is not
+/// left to look for one further up.
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["--git-dir=.git", "--work-tree=.", "ls-files", "-z"])
+        .args(["--git-dir=.git", "--work-tree=."])
+        .args(args)
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("git ls-files failed: {}", message.trim()));
+        return Err(format!("git {} failed: {}", args[0], message.trim()));
     }
-    let list = String::from_utf8(output.stdout).map_err(|_| "a file name is not UTF-8")?;
+    String::from_utf8(output.stdout).map_err(|_| format!("git {}: not UTF-8", args[0]))
+}
+
+/// The files that git tracks, relative to `root`.
+pub(crate) fn tracked(root: &Path) -> Result<Vec<String>, String> {
+    let list = git(root, &["ls-files", "-z"])?;
     Ok(list.split_terminator('\0').map(str::to_string).collect())
 }
 
