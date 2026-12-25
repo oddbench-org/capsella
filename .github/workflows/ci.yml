@@ -27,6 +27,14 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # Passes only if the build fails, and fails because of the guard.
+      - name: A release build is refused
+        run: |
+          status=0
+          log=$(cargo build --release --locked --color never -p capsella-cli 2>&1) || status=$?
+          echo "$log"
+          [ "$status" -ne 0 ]
+          grep -q '^error: the format is not frozen' <<< "$log"
 
   macos:
     name: macOS
