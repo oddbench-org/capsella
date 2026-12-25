@@ -1,7 +1,16 @@
 //! Every scenario of `docs/scenarios.md` has a test that carries it out.
 //!
 //! A mark is a comment line of its own, `// scenario: <name>`, above a test.
-//! The sources are scanned as text, not parsed as Rust.
+//! The sources are scanned for comments, literals and attributes, not parsed
+//! as Rust. Known limits:
+//! - a test is a function under `#[test]` or `#[<path>::test]`;
+//! - `cfg` and `cfg_attr` are not evaluated, so a test that they leave out or
+//!   ignore counts as one that runs;
+//! - so does a test that `cargo test` does not run: in a file that no target
+//!   compiles, in `examples/` or `benches/`, or in a macro;
+//! - every folder named `target` under `crates/` is skipped, even a source
+//!   module;
+//! - in the document a `###` line is a scenario even inside a fenced block.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -17,9 +26,13 @@ fn headings(document: &str) -> impl Iterator<Item = (usize, &str)> {
         let heading = line.trim_start_matches(' ');
         let rest = heading.strip_prefix("###")?;
         // Four spaces or more make a code block, as in the introduction.
-        let is_heading =
-            line.len() - heading.len() < 4 && (rest.is_empty() || rest.starts_with([' ', '\t']));
-        is_heading.then(|| (index + 1, rest.trim()))
+        if line.len() - heading.len() >= 4 || rest.starts_with('#') {
+            return None;
+        }
+        // Without a space the name keeps the `###`, which makes it ill-formed.
+        let spaced = rest.is_empty() || rest.starts_with([' ', '\t']);
+        let name = if spaced { rest } else { heading };
+        Some((index + 1, name.trim()))
     })
 }
 
@@ -46,22 +59,92 @@ struct Mark<'a> {
     ignored: Option<bool>,
 }
 
-/// Splits a source into its code, with comment lines blanked, and those
-/// comments, each with its offset in the code.
-fn split(source: &str) -> (String, Vec<(usize, &str)>) {
-    let mut code = String::new();
-    let mut comments = Vec::new();
-    for line in source.split_inclusive('\n') {
-        match line.trim_start().strip_prefix("//") {
-            Some(comment) => {
-                comments.push((code.len(), comment));
-                code.push_str(&" ".repeat(line.len() - 1));
-                code.push('\n');
-            }
-            None => code.push_str(line),
+/// The length of a string or char in quotes, `None` if it never ends.
+fn quoted(rest: &[u8]) -> Option<usize> {
+    let mut at = 1;
+    while at < rest.len() {
+        if rest[at] == rest[0] {
+            return Some(at + 1);
+        }
+        at += if rest[at] == b'\\' { 2 } else { 1 };
+    }
+    None
+}
+
+/// The length of a raw string, zero if `rest` only starts with an `r`.
+fn raw_string(rest: &[u8]) -> Option<usize> {
+    let hashes = rest[1..].iter().take_while(|&&b| b == b'#').count();
+    let open = 1 + hashes;
+    if rest.get(open) != Some(&b'"') {
+        return Some(0);
+    }
+    let end = [&b"\""[..], &rest[1..open]].concat();
+    let body = &rest[open + 1..];
+    let length = body.windows(end.len()).position(|found| found == end)?;
+    Some(open + 1 + length + end.len())
+}
+
+/// Block comments nest.
+fn block_comment(rest: &[u8]) -> Option<usize> {
+    let (mut depth, mut at) = (0, 0);
+    while at + 1 < rest.len() {
+        match &rest[at..at + 2] {
+            b"/*" => (depth, at) = (depth + 1, at + 2),
+            b"*/" if depth == 1 => return Some(at + 2),
+            b"*/" => (depth, at) = (depth - 1, at + 2),
+            _ => at += 1,
         }
     }
-    (code, comments)
+    None
+}
+
+/// The length of the comment or literal that `rest` starts with: zero if it
+/// starts with none, `None` if it never ends.
+fn skipped(rest: &[u8]) -> Option<usize> {
+    match rest {
+        [b'/', b'/', ..] => rest.iter().position(|&b| b == b'\n').or(Some(rest.len())),
+        [b'/', b'*', ..] => block_comment(rest),
+        [b'"', ..] | [b'\'', b'\\', ..] => quoted(rest),
+        // A quote right after one character makes it a char, not a lifetime.
+        [b'\'', _, tail @ ..] => {
+            let more = tail.iter().take_while(|&&b| b & 0xC0 == 0x80).count();
+            Some(if tail.get(more) == Some(&b'\'') {
+                more + 3
+            } else {
+                0
+            })
+        }
+        [b'r', ..] => raw_string(rest),
+        _ => Some(0),
+    }
+}
+
+/// Splits a source into its code, with comments and literals blanked, and the
+/// comments on lines of their own, each with its offset in the code.
+/// `None` if a comment or literal never ends.
+fn split(source: &str) -> Option<(String, Vec<(usize, &str)>)> {
+    let mut code = source.as_bytes().to_vec();
+    let mut comments = Vec::new();
+    let mut at = 0;
+    while at < code.len() {
+        let length = skipped(&source.as_bytes()[at..])?;
+        if length == 0 {
+            at += 1;
+            continue;
+        }
+        let mut before = source[..at].rsplit('\n');
+        let own_line = before.next().is_some_and(|text| text.trim().is_empty());
+        if own_line && let Some(comment) = source[at..at + length].strip_prefix("//") {
+            comments.push((at, comment));
+        }
+        for byte in &mut code[at..at + length] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+        at += length;
+    }
+    Some((String::from_utf8(code).ok()?, comments))
 }
 
 /// Where the bracket that closes an attribute is, in the text after its `#[`.
@@ -112,8 +195,9 @@ fn is_test(attribute: &str) -> bool {
     path_of(attribute).rsplit("::").next() == Some("test")
 }
 
-fn marks(source: &str) -> Vec<Mark<'_>> {
-    let (code, comments) = split(source);
+/// The marks of a source file, `None` if it cannot be scanned.
+fn marks(source: &str) -> Option<Vec<Mark<'_>>> {
+    let (code, comments) = split(source)?;
     let marks = comments.into_iter().filter_map(|(at, comment)| {
         let name = comment.trim_start().strip_prefix("scenario:")?.trim();
         let attributes = attributes(&code, at);
@@ -124,7 +208,7 @@ fn marks(source: &str) -> Vec<Mark<'_>> {
                 .then(|| attributes.iter().any(|a| path_of(a) == "ignore")),
         })
     });
-    marks.collect()
+    Some(marks.collect())
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -135,13 +219,16 @@ fn cannot_read(path: &Path, error: std::io::Error) -> String {
     format!("cannot read {}: {error}", path.display())
 }
 
-/// Adds every `.rs` file under `folder`, at any depth.
+/// Adds every `.rs` file under `folder`, at any depth. Folders named `target`
+/// hold build output and are left out.
 fn sources(folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
     for entry in fs::read_dir(folder).map_err(|error| cannot_read(folder, error))? {
         let path = entry.map_err(|error| cannot_read(folder, error))?.path();
         let metadata = fs::metadata(&path).map_err(|error| cannot_read(&path, error))?;
         if metadata.is_dir() {
-            sources(&path, found)?;
+            if path.file_name() != Some("target".as_ref()) {
+                sources(&path, found)?;
+            }
         } else if path.extension() == Some("rs".as_ref()) {
             found.push(path);
         }
@@ -151,6 +238,8 @@ fn sources(folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
 
 /// What the comparison found.
 struct Report {
+    /// How many scenarios the document has.
+    scenarios: usize,
     /// Scenarios whose tests are all ignored.
     not_carried_out: Vec<String>,
     /// Every disagreement between the document and the tests.
@@ -182,7 +271,10 @@ fn check(root: &Path) -> Result<Report, String> {
     let mut tested = BTreeMap::new();
     for path in &files {
         let shown = path.strip_prefix(root).unwrap_or(path).display();
-        for mark in marks(&read(path)?) {
+        let source = read(path)?;
+        let marks =
+            marks(&source).ok_or_else(|| format!("{shown}: unfinished literal or comment"))?;
+        for mark in marks {
             let (line, name) = (mark.line, mark.name);
             if !well_formed(name) {
                 problems.push(ill_formed(&format!("{shown}:{line}"), name));
@@ -200,6 +292,7 @@ fn check(root: &Path) -> Result<Report, String> {
             *tested.entry(name.to_string()).or_insert(false) |= !ignored;
         }
     }
+    let count = scenarios.len();
     let mut not_carried_out = Vec::new();
     for (line, name) in scenarios {
         match tested.get(name) {
@@ -209,6 +302,7 @@ fn check(root: &Path) -> Result<Report, String> {
         }
     }
     Ok(Report {
+        scenarios: count,
         not_carried_out,
         problems,
     })
@@ -236,6 +330,9 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         println!("scenarios not carried out:\n  {names}");
     }
     if report.problems.is_empty() {
+        if report.scenarios == 0 {
+            println!("scenarios: there are none in {DOCUMENT}");
+        }
         ExitCode::SUCCESS
     } else {
         let problems = report.problems.join("\n  ");

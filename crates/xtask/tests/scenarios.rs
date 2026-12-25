@@ -86,7 +86,7 @@ fn test_without_scenario_fails() {
 fn ignored_test_is_reported() {
     let tree = Tree::new(
         "ignored",
-        "### open_vault\n### close_vault\n### lock_vault\n### wipe_vault\n",
+        "### open_vault\n### close_vault\n### lock_vault\n### wipe_vault\n### seal_vault\n",
         concat!(
             "// scenario: open_vault\n#[test]\n#[ignore]\nfn a() {}\n",
             "// scenario: close_vault\n#[ignore = \"slow [1]\"]\n/// Text.\n#[test]\nfn b() {}\n",
@@ -94,6 +94,9 @@ fn ignored_test_is_reported() {
             // One test that runs is enough.
             "// scenario: lock_vault\n#[test]\n#[ignore]\nfn d() {}\n",
             "// scenario: lock_vault\n#[test]\nfn e() {}\n",
+            // The order of the two does not matter.
+            "// scenario: seal_vault\n#[test]\nfn f() {}\n",
+            "// scenario: seal_vault\n#[test]\n#[ignore]\nfn g() {}\n",
         ),
     );
 
@@ -188,4 +191,216 @@ fn ill_formed_name_fails() {
     }
     // Nothing else is said about these names.
     assert_eq!(errors.lines().count(), 7, "{errors}");
+}
+
+#[test]
+fn text_in_literals_is_not_a_mark() {
+    let tree = Tree::new(
+        "literals",
+        "### open_vault\n",
+        concat!(
+            "const A: &str = \"\\\"\n// scenario: in_a_string\n\";\n",
+            "const B: &str = r#\"\"\n// scenario: in_a_raw_string\n\"#;\n",
+            "/* /* nested */\n// scenario: in_a_block_comment\n*/\n",
+            "const C: [char; 4] = ['\\'', 'é','\"','\\\"'];\n",
+            "// scenario: open_vault\n#[test] // [\n#[ignore]\nfn a<'a>() {}\n",
+        ),
+    );
+
+    let (code, output, errors) = tree.run();
+
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(output, "scenarios not carried out:\n  open_vault\n");
+}
+
+#[test]
+fn unfinished_literal_fails() {
+    let tree = Tree::new("unfinished", "", "const A: &str = \"\n");
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(
+        errors.contains("sample.rs: unfinished literal or comment"),
+        "{errors}"
+    );
+}
+
+#[test]
+fn build_output_is_not_scanned() {
+    let tree = Tree::new("target", "### deep_one\n", "");
+    let mark = |name| format!("// scenario: {name}\n#[test]\nfn a() {{}}\n");
+    tree.write("crates/sample/src/a/b/c.rs", &mark("deep_one"));
+    tree.write("crates/sample/target/debug/gen.rs", &mark("generated"));
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(0), "{errors}");
+}
+
+#[test]
+fn empty_registry_passes() {
+    let document = "# Scenarios\n\nAs in:\n\n    ### open_vault\n\n## Registry\n";
+    let tree = Tree::new("empty", document, "");
+
+    let (code, output, errors) = tree.run();
+
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(output, "scenarios: there are none in docs/scenarios.md\n");
+}
+
+#[test]
+fn unreadable_input_fails() {
+    let fails = |tree: Tree, what: &str| {
+        let (code, _, errors) = tree.run();
+        assert_eq!(code, Some(1), "{what}: {errors}");
+        assert!(errors.contains("cannot read "), "{what}: {errors}");
+        assert!(errors.contains(what), "{what}: {errors}");
+    };
+
+    let tree = Tree::new("no-document", "", "");
+    fs::remove_file(tree.0.join("docs/scenarios.md")).expect("cannot remove");
+    fails(tree, "scenarios.md");
+
+    let tree = Tree::new("no-crates", "", "");
+    fs::remove_dir_all(tree.0.join("crates")).expect("cannot remove");
+    fails(tree, "crates");
+
+    let tree = Tree::new("not-text", "", "");
+    fs::write(tree.0.join("crates/sample/tests/bytes.rs"), [0xff]).expect("cannot write");
+    fails(tree, "bytes.rs");
+
+    // A link that leads nowhere stands for anything that cannot be opened.
+    #[cfg(unix)]
+    {
+        let tree = Tree::new("broken-link", "", "");
+        let link = tree.0.join("crates/sample/gone");
+        std::os::unix::fs::symlink("nowhere", link).expect("cannot link");
+        fails(tree, "gone");
+    }
+}
+
+#[test]
+fn every_problem_is_listed() {
+    let tree = Tree::new(
+        "every-problem",
+        "### open_vault\n### close_vault\n",
+        "// scenario: lost\n#[test]\nfn a() {}\n// scenario: astray\n",
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for expected in [
+        "sample.rs:1: no scenario `lost`",
+        "sample.rs:4: no scenario `astray`",
+        "sample.rs:4: no test follows the mark `astray`",
+        "scenarios.md:1: scenario `open_vault` has no test",
+        "scenarios.md:2: scenario `close_vault` has no test",
+    ] {
+        assert!(errors.contains(expected), "{expected}: {errors}");
+    }
+}
+
+#[test]
+fn this_repository_passes() {
+    let output = Command::new(env!("CARGO_BIN_EXE_capsella-xtask"))
+        .arg("scenarios")
+        .output()
+        .expect("cannot run xtask");
+
+    let (code, _, errors) = text(output);
+    assert_eq!(code, Some(0), "{errors}");
+}
+
+#[test]
+fn second_argument_is_a_usage_error() {
+    let output = Command::new(env!("CARGO_BIN_EXE_capsella-xtask"))
+        .args(["scenarios", "one", "two"])
+        .output()
+        .expect("cannot run xtask");
+
+    let (code, _, errors) = text(output);
+    assert_eq!(code, Some(2), "{errors}");
+    assert!(errors.contains("usage: cargo xtask scenarios"), "{errors}");
+}
+
+#[test]
+fn only_a_comment_line_is_a_mark() {
+    let tree = Tree::new(
+        "own-line",
+        "### open_vault\n",
+        "#[test]\nfn a() {} // scenario: open_vault\n/// scenario: open_vault\n#[test]\nfn b() {}\n",
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("`open_vault` has no test"), "{errors}");
+}
+
+/// Markdown allows up to three spaces before a heading.
+#[test]
+fn indented_heading_is_a_scenario() {
+    let tree = Tree::new("indented", "   ### open_vault\n", "");
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("`open_vault` has no test"), "{errors}");
+}
+
+#[test]
+fn brackets_inside_an_attribute_do_not_end_it() {
+    let tree = Tree::new(
+        "brackets",
+        "### open_vault\n",
+        "// scenario: open_vault\n#[test]\n#[values([1], [2])]\n#[ignore]\nfn a() {}\n",
+    );
+
+    let (code, output, errors) = tree.run();
+
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(output, "scenarios not carried out:\n  open_vault\n");
+}
+
+#[test]
+fn file_may_end_in_a_comment() {
+    let tree = Tree::new(
+        "last-comment",
+        "### open_vault\n",
+        "// scenario: open_vault\n#[test]\nfn a() {}\n// No newline after this.",
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(0), "{errors}");
+}
+
+#[test]
+fn attribute_that_only_ends_in_test_is_not_one() {
+    let tree = Tree::new(
+        "not-a-test",
+        "### open_vault\n",
+        "// scenario: open_vault\n#[not_a_test]\nfn a() {}\n",
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("no test follows"), "{errors}");
+}
+
+#[test]
+fn heading_without_a_space_is_ill_formed() {
+    let document = "###open_vault\n#### Deeper\n####Also deeper\n";
+    let tree = Tree::new("no-space", document, "");
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    let expected = "docs/scenarios.md:1: ill-formed scenario name `###open_vault`";
+    assert!(errors.contains(expected), "{errors}");
+    // The fourth level headings are not scenarios.
+    assert_eq!(errors.lines().count(), 2, "{errors}");
 }
