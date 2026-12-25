@@ -65,3 +65,19 @@ fn scenario_without_test_fails() {
     assert!(errors.contains(expected), "{errors}");
     assert!(!errors.contains("close_vault"), "{errors}");
 }
+
+#[test]
+fn test_without_scenario_fails() {
+    let tree = Tree::new(
+        "no-scenario",
+        "# Scenarios\n\n### open_vault\n",
+        "// scenario: open_vault\n#[test]\nfn a() {}\n\n// scenario: lost\n#[test]\nfn b() {}\n",
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    let expected = "crates/sample/tests/sample.rs:5: no scenario `lost` in docs/scenarios.md";
+    assert!(errors.contains(expected), "{errors}");
+    assert!(!errors.contains("open_vault"), "{errors}");
+}
