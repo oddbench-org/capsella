@@ -13,8 +13,8 @@
 //!
 //! The tests show that a flush is asked for, not what a power loss leaves. The
 //! systems promise it: `F_FULLFSYNC` on macOS, `fsync` on Linux, for a folder too.
-//! On Windows a new name is to be stored together with its file, see `rename`, and
-//! a removed one can come back.
+//! For a network drive it depends on the server. On Windows a new name is to be
+//! stored together with its file, see `rename`, and a removed one can come back.
 
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
@@ -153,7 +153,7 @@ impl Flushes {
 
     fn flush(&self, file: &File) -> io::Result<()> {
         let failed = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        file.sync_all().inspect_err(|_| {
+        flush_drive(file).inspect_err(|_| {
             failed.fetch_add(1, Ordering::Relaxed);
         })
     }
@@ -161,6 +161,18 @@ impl Flushes {
     fn failed(&self) -> usize {
         let mut failed = self.0.write().unwrap_or_else(PoisonError::into_inner);
         *failed.get_mut()
+    }
+}
+
+/// On macOS a network drive has no full flush. The other one reaches the server,
+/// and that is all that can be done: it is no failure.
+fn flush_drive(file: &File) -> io::Result<()> {
+    match file.sync_all() {
+        #[cfg(target_vendor = "apple")]
+        Err(e) if e.kind() == ErrorKind::Unsupported => {
+            Ok(rustix::io::retry_on_intr(|| rustix::fs::fsync(file))?)
+        }
+        flushed => flushed,
     }
 }
 
