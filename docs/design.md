@@ -347,7 +347,11 @@ a device are done the same way. Adding a new one can be simpler, see the section
    file, and on a repeat after a failure too, the device downloads the access
    files once more. If a new one has appeared, the sending is canceled: the app
    shows the other change and offers to start over. If there is no new one, the
-   sending is repeated with the same bytes.
+   sending is repeated with the same bytes. If an access file that the device
+   has already accepted has disappeared from the list, a newer one may be
+   missing from it too. The device then waits at least 10 minutes by its own
+   clock before it sends the access file, even if it has put the missing one
+   back itself. The owner can continue sooner; the app warns about the risk.
 5. The agent reads all three files back from the storage and compares them. Only
    after this are the previous unlock methods deleted, and previous snapshots
    and log records are deleted when the other devices have confirmed the new
@@ -364,6 +368,7 @@ the new ones. Access files are never deleted.
 Limits that the app tells the owner about:
 
 - The old methods will still open a copy of the vault taken before the change.
+  The same holds for the previous files as long as they are in the storage.
 - Whoever had the device and the password could have opened the owner key. So
   when a lost device is removed, the app offers to change the password too.
 - If there was malware on the device, it could have remembered the secret of a
@@ -373,6 +378,11 @@ Limits that the app tells the owner about:
   to the removed device.
 - Until the access change is sent, the app keeps in plain sight: "The lost
   device still has access".
+- Until the password change is sent, the app keeps in plain sight: "The password
+  change has not been sent yet: the previous password is still in force on the
+  other devices". Until then both passwords open this device, after that only
+  the new one. After a cancellation the previous one is in force; the new one
+  also opens this device until the owner has read about the cancellation.
 
 ### Access change on other devices
 
@@ -412,7 +422,10 @@ Limits that the app tells the owner about:
    vault entries and field values are applied from it at once, except addresses
    and their matching rules. Everything else waits for the owner's consent.
    Decisions in it about the records of removed devices are never counted. The
-   owner's answer is written to the log, so the app asks once.
+   owner's answer is written to the log, so the app asks once. If consent has
+   already been given but the record waits for another one, the app does not ask
+   again and writes into the vault check what is missing. Answers and edits of a
+   device that was removed later are in force up to its last accepted record.
 7. The records of a removed device make nobody wait. The removed device itself
    erases nothing: it shows who removed it and can issue its own variant of
    access with a YubiKey or the sheet, or, if the vault has neither, with the
@@ -518,17 +531,17 @@ app offers to connect this device anew through X.
   password, a YubiKey, the recovery sheet. Decryption by itself does not prove
   that the vault is genuine: anyone can encrypt a secret to the public key of a
   YubiKey. So when a YubiKey or a sheet is added, a marker authenticated with
-  their secret is written into the access file: the vault identifier and the
-  hash of the previous access file. The new device compares it and the whole
-  chain of access files. There is no need to type in the identifier by hand.
-  This does not prove that the copy is the latest, so the app shows the date of
-  the last edit and says: the storage could have given an old one or a variant
-  created by someone who once had your device and password. If the password did
-  not open this copy, but the YubiKey and the sheet did, the app says so
-  separately and does not consider the password forgotten. If the chain has two
-  ends, the app says: "There are two different device lists in the storage",
-  shows where and when each was made, and the owner chooses one or reconciles
-  them.
+  their secret is written into the access file: the identifiers of the vault and
+  of the member and the hash of the previous access file. The new device
+  compares it and the whole chain of access files. There is no need to type in
+  the identifier by hand. This does not prove that the copy is the latest, so
+  the app shows the date of the last edit and says: the storage could have given
+  an old one or a variant created by someone who once had your device and
+  password. If the password did not open this copy, but the YubiKey and the
+  sheet did, the app says so separately and does not consider the password
+  forgotten. If the chain has two ends, the app says: "There are two different
+  device lists in the storage", shows where and when each was made, and the
+  owner chooses one or reconciles them.
 - **The last access change did not arrive whole.** This happens with a folder:
   the computer was lost before the cloud client sent all the files. Then the new
   device opens the last access file for which everything needed is there, and
@@ -586,9 +599,10 @@ app offers to connect this device anew through X.
   "Phone X was added from laptop Y" and the buttons "It was me" and "It wasn't
   me". A notification also comes once. "It was me" removes the line only where
   it was pressed: otherwise a stranger who knows the password and has sat down
-  at an open vault would remove it everywhere. Only the days on which the vault
-  was opened on this device are counted. The date from the file is not taken
-  into account: whoever did the adding writes it.
+  at an open vault would remove it everywhere. Only the days on which a person
+  opened the vault on this device are counted: a call from a script shows the
+  line to nobody. The date from the file is not taken into account: whoever did
+  the adding writes it.
 - **"It wasn't me"** starts an access change, so the password is needed. It
   removes what was added, requires a new password and offers to remove also the
   device from which it was added. The app says it plainly: the added device
@@ -738,9 +752,12 @@ KiB.
 
 - **Unencrypted header:** version, vault, device, generation, number, hash of
   the previous record, epoch and its check value.
-- **Encrypted body:** records of other devices seen since its own previous
+- **Encrypted body:** records of other devices applied since its own previous
   record, a version counter, the confirmed snapshot, a time for display, the
-  list of operations, padding up to the size.
+  list of operations, padding up to the size. A record that waits, cannot be
+  read or still has no answer from the owner is not named here: otherwise the
+  device's own edit would stop together with it or would make it count without
+  the owner's answer.
 - **Two signatures of the device** on the hash of all of the above, 3373 bytes.
   About 500 bytes remain for content in the smallest record. That is enough for
   an ordinary edit, because only the other logs that changed are listed, not all
@@ -763,23 +780,33 @@ record of an unknown epoch is not an error: it waits for an access file.
 A "generation" is a random number. Before the first sending after a start, a
 device compares the end of its log with the storage and the snapshot. If more is
 known there, for example after a restore from a backup, it takes a new
-generation and carries over to it its edits that are not in the snapshot.
+generation and carries over to it its edits that are not in the snapshot. It
+does the same at any time if a record of this generation that is neither in its
+copy nor in the snapshot is remembered by the device itself or named by a record
+of another device of the vault: otherwise two records with one number would
+appear. A device remembers its own record as soon as it has reached the disk,
+before it is sent.
 
 ### Operations and merging
 
 The operations: create an entry, set a field, delete, return from the trash,
 purge, turn confirmation on or off, set a vault setting, decide the fate of the
 records of removed devices, announce a new storage address or a move to a new
-vault. An operation on a field names the versions of the field that the author
-saw. A log record is applied after all records that its author saw.
+vault. An operation on a field names the versions of the field that were in the
+author's vault. A log record is applied after the previous record of its log and
+all records that it names.
 
 A version counter is in every log record and is signed together with it. It is
-one greater than the largest counter of the records that the author saw. It is
-needed for one thing only: to decide which of two independent versions to show
-as current. The second stays as a conflict anyway. So the receiving device does
-not check the counter and does not stop a log because of it. Otherwise existing
-devices would reject a record that a new one accepted, and the vaults would
-diverge. A value that is too large is taken as equal to the limit of the format.
+one greater than the largest counter among the author's own earlier records and
+the records of other devices that the author has applied. A record of another
+device that waits, cannot be read or still has no answer from the owner does not
+count here: otherwise a removed device could raise the counters of all the
+others to the limit with a single record. The counter is needed for one thing
+only: to decide which of two independent versions to show as current. The second
+stays as a conflict anyway. So the receiving device does not check the counter
+and does not stop a log because of it. Otherwise existing devices would reject a
+record that a new one accepted, and the vaults would diverge. A value that is
+too large is taken as equal to the limit of the format.
 
 1. Edits of different fields are both kept. Lists, that is addresses, tags and
    custom fields, are merged element by element.
@@ -796,11 +823,11 @@ diverge. A value that is too large is taken as equal to the limit of the format.
 5. What is deleted stays in the trash for a set period, 30 days by default.
    "Purge" names the versions it removes; an edit or a return that is not among
    them is stronger.
-6. A device erases content only when it has itself seen the deletion for no less
-   than this period and when the others have confirmed it. Until then a purged
-   entry is visible in the trash with a note of who purged it, and it can be
-   returned. A device that is silent longer than a set period, 90 days by
-   default, is not waited for.
+6. A device erases content only when the deletion has been in force on the
+   device itself for no less than this period and when the others have confirmed
+   it. Until then a purged entry is visible in the trash with a note of who
+   purged it, and it can be returned. A device that is silent longer than a set
+   period, 90 days by default, is not waited for.
 7. If a device was changing or is returning an already purged entry, it creates
    it anew as a whole from its own copy, together with the attachments.
 8. Clocks and periods do not affect the computation of the vault. Only erasing
@@ -852,10 +879,11 @@ entries this is 256 KiB by a calculation on synthetic data, without history.
   confirmed the snapshot, the app shows who it is and when they were online.
   When connecting by QR code there is no such warning: the state code covers the
   snapshot too.
-- A device confirms a snapshot and the deletions it has seen in its next log
-  record. If there are no edits, it writes a record with only the confirmation.
-  Old records are deleted when all have confirmed the snapshot. In a folder this
-  needs at least one other device, see step 5 in the section "Access change".
+- In its next log record, a device confirms a snapshot and the deletions that it
+  has applied. If there are no edits, it writes a record with only the
+  confirmation. Old records are deleted when all have confirmed the snapshot. In
+  a folder this needs at least one other device, see step 5 in the section
+  "Access change".
 - A device confirms a snapshot only if it covers everything that the device has
   already confirmed or done; the snapshot from an accepted access file counts as
   confirmed. So of two snapshots made at the same time, all will confirm no more
@@ -945,7 +973,9 @@ local copy and works without a network.
   about this into the vault check. While it sees a newer access file that it has
   not yet accepted and has not rejected, it puts nothing back. Once a week it
   reads these files, except attachments, again as a whole and compares the hash.
-  For this the local copy keeps them byte for byte.
+  For this the local copy keeps them byte for byte. If the storage did not
+  answer or some of the files could not be read, the vault check writes "Not
+  everything was checked" and does not call the vault sound.
 - At a move to another storage the new address is written into the log of the
   old one. The other devices see it and offer to switch. Otherwise one vault
   would live in two places.
@@ -980,8 +1010,8 @@ Rules for the marker:
    hid the marker or returned an old one.
 2. A marker that a waiting device has seen for longer than 10 minutes by its own
    clock is considered abandoned. If the sending takes longer than 5 minutes,
-   the device puts a new marker and removes the previous one. One can continue
-   earlier too. The app will warn about the risk.
+   the device puts a new marker and removes the previous one. The owner can
+   continue sooner; the app warns about the risk.
 3. If two markers appeared at the same time, both devices step back, and the
    owner repeats the attempt.
 4. A conditional write "create only if there is no file" is not required: not
@@ -1196,14 +1226,15 @@ file, the last snapshot, the epoch number. By these data it notices tampering.
 | A log is shorter than the known one, but a checked snapshot covers everything missing, and the snapshot itself is in place | Nothing: this is ordinary compaction |
 | The snapshot on which the log rests is not in the storage | Puts it back from its copy and writes about this into the vault check |
 | Records are missing that are not in the snapshot either | Checks once more, then reports a rollback, works with its own copy and offers to put the missing ones back into the storage |
+| A record that the device has already applied is gone from its copy or damaged, and it is not in the snapshot | Downloads it again. If it is not in the storage either, checks once more, then reports whose record is missing |
 | A record with a number that is already covered by a snapshot | Does not apply it a second time |
 | A record of another device refers to a record that does not exist | Reports that the storage is not giving something; waits |
 | Two different records with one number | Keeps both branches, reports |
 | Unfamiliar records under its own name appear even after switching to a new generation | Reports and connects anew |
-| A file with a wrong signature or from an unknown author | Does not use it, does not delete it, shows it in the vault check |
+| A file with a wrong signature or from an unknown author | Does not use it, does not delete it, shows it in the vault check. Checks a file from an unknown author again after every accepted access file: a record of a new device may arrive before the access file that adds it |
 | An old or a second variant of the access file | Stays on the accepted one and reports by the rules of the section "Which access file is accepted" |
 | Its own memory is gone | Reports and connects anew, as a new device |
-| A record of an unknown epoch without an access file, or other devices have long not seen the records of this one | Reports: the storage may be hiding an access change |
+| A record of an unknown epoch without an access file, or other devices have long not named the records of this one | Reports: the storage may be hiding an access change |
 
 An alarm does not block reading passwords and deletes nothing.
 
@@ -1667,10 +1698,11 @@ device. A new version of the program raises it. It cannot be lowered.
   there are accounts.
 - **Protection periods:** the line about a new device and about an added or
   removed YubiKey or sheet is visible for 7 days, we wait for another device's
-  access change marker for 10 minutes, we renew our own after 5 minutes. For one
-  code and in one attempt with six digits the existing device answers one new
-  device. There can be three wrong numbers in a row. Once a week we read the
-  files in the storage again. Softer values would stop protecting.
+  access change marker or for a missing access file for 10 minutes, we renew our
+  own marker after 5 minutes. For one code and in one attempt with six digits
+  the existing device answers one new device. There can be three wrong numbers
+  in a row. Once a week we read the files in the storage again. Softer values
+  would stop protecting.
 - **There is no telemetry:** the app does not collect or send statistics.
 
 ## What we take from other projects
@@ -1788,8 +1820,10 @@ cryptographer.
 5. Ready libraries instead of our own primitives. Exact versions for
    cryptographic dependencies.
 6. Changes in `crypto`, `format` and `vault` pass two independent reviews.
-7. Secret types are not copied and not printed. The logs of the program hold no
-   contents of entries.
+7. Secret types are not copied and not printed. In our own code the memory for a
+   secret is allocated in full at once, and input and output go without an
+   intermediate buffer: both a growing buffer and an intermediate one leave a
+   copy that is not erased. The logs of the program hold no contents of entries.
 8. `cargo-deny` forbids network crates in the agent. Sync has no vault keys and
    no `crypto` crate; cryptography is needed there only for TLS, SSH, signing of
    S3 requests and cloud sign-in.
