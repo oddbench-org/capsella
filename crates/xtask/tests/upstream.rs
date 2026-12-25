@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+use std::fs;
 use std::process::Output;
 
 use common::{Sample, command};
@@ -41,7 +43,7 @@ impl Sample {
             source(COPIED),
             source(TAKEN),
             source(READ_ONLY),
-        );
+        ) + "\n## Upstream changes\n\n";
         self.write("capsella/BORROWED.md", &text);
     }
 
@@ -73,6 +75,27 @@ impl Sample {
             .expect("cannot run xtask")
     }
 
+    /// Adds these items under `Upstream changes`.
+    fn decide(&self, items: &str) {
+        let file = self.0.join("capsella/BORROWED.md");
+        let text = fs::read_to_string(file).expect("cannot read BORROWED.md");
+        self.write("capsella/BORROWED.md", &(text + items));
+    }
+
+    /// Each commit of the report with each file under it.
+    fn listed(&self) -> BTreeSet<(String, String)> {
+        let mut commit = String::new();
+        let mut listed = BTreeSet::new();
+        for line in self.report().lines() {
+            if let Some(file) = line.strip_prefix("      ") {
+                listed.insert((commit.clone(), file.to_string()));
+            } else if let Some(change) = line.strip_prefix("    ") {
+                commit = change.split(' ').next().unwrap_or_default().to_string();
+            }
+        }
+        listed
+    }
+
     /// The report of a run that must succeed.
     fn report(&self) -> String {
         let output = self.output();
@@ -98,4 +121,29 @@ fn lists_only_borrowed_paths() {
     );
     assert!(report.ends_with(&listed), "{report}");
     assert!(!report.contains(&other), "{report}");
+}
+
+#[test]
+fn every_change_has_a_decision() {
+    let sample = Sample::upstream("decision");
+    let first = sample.change(&[COPIED, TAKEN], "First");
+    let second = sample.change(&[COPIED], "Second");
+    let pair = |commit: &String, file: &str| (commit.clone(), file.to_string());
+    let [a, b, c] = [(&first, TAKEN), (&first, COPIED), (&second, COPIED)];
+    let [a, b, c] = [a, b, c].map(|(commit, file)| pair(commit, file));
+    let listed = |pairs: &[&(String, String)]| pairs.iter().copied().cloned().collect();
+    let found: BTreeSet<_> = sample.listed();
+    assert_eq!(found, listed(&[&a, &b, &c]));
+
+    // A decision covers its commit and its files, and nothing else.
+    sample.decide(&format!(
+        "- not needed, `{first}`: `{COPIED}`\n  A reason.\n"
+    ));
+    assert_eq!(sample.listed(), listed(&[&a, &c]));
+
+    sample.decide(&format!(
+        "- carried over, `{first}`: `{TAKEN}`\n  A reason.\n\n\
+         - carried over, `{second}`: `{TAKEN}`, `{COPIED}`\n  A reason\n  on two lines.\n"
+    ));
+    assert_eq!(sample.report(), "");
 }

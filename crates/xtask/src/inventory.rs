@@ -153,6 +153,31 @@ pub fn decisions(inventory: &str) -> Result<Vec<Item<'_>>, String> {
     Ok(items)
 }
 
+/// What was decided about changes in the sources: each commit with each path. An
+/// item is ``- <carried over or not needed>, `<commit>`: `<path>`, `<path>` ``,
+/// and its reason stands indented below.
+pub fn upstream(inventory: &str) -> Result<BTreeSet<(&str, &str)>, String> {
+    let items = section(inventory, "Upstream changes")?.lines();
+    let decided = items.filter_map(change).flat_map(|(commit, paths)| {
+        let paths = paths.into_iter();
+        paths.map(move |path| (commit, path))
+    });
+    Ok(decided.collect())
+}
+
+/// The commit and paths of one such item.
+fn change(line: &str) -> Option<(&str, Vec<&str>)> {
+    let item = line.strip_prefix("- ")?;
+    let (outcome, item) = item.split_once(", `")?;
+    let (commit, paths) = item.split_once("`: `")?;
+    let paths: Vec<&str> = paths.strip_suffix('`')?.split("`, `").collect();
+    let known = ["carried over", "not needed"].contains(&outcome);
+    let whole = paths
+        .iter()
+        .all(|path| !path.is_empty() && !path.contains('`'));
+    (known && whole && is_hash(commit, 64)).then_some((commit, paths))
+}
+
 /// Whether the owner of the file allowed its release under Apache-2.0.
 pub fn permitted(inventory: &str, source: &Source) -> Result<bool, String> {
     let item = format!("\n- `{} {}`: ", source.repository, source.path);
