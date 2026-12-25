@@ -157,8 +157,13 @@ fn web_links_are_not_opened() {
     let tree = Tree::new("web", &[("a.md", text)]);
     assert_eq!(tree.run(), (Some(0), String::new()));
 
-    let other = Tree::new("scheme", &[("a.md", "[a](ftp://x.invalid/)\n")]);
-    assert_eq!(other.run().0, Some(1));
+    let other = Tree::new(
+        "scheme",
+        &[("a.md", "[a](ftp://x.invalid/) <ftp://y.invalid/>\n")],
+    );
+    let (code, errors) = other.run();
+    assert_eq!(code, Some(1), "{errors}");
+    assert_eq!(errors.matches("dead link").count(), 2, "{errors}");
 }
 
 /// A target on this disk only is as dead as a missing one.
