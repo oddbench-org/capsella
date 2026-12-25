@@ -363,3 +363,16 @@ fn brackets_inside_an_attribute_do_not_end_it() {
     assert_eq!(code, Some(0), "{errors}");
     assert_eq!(output, "scenarios not carried out:\n  open_vault\n");
 }
+
+#[test]
+fn file_may_end_in_a_comment() {
+    let tree = Tree::new(
+        "last-comment",
+        "### open_vault\n",
+        "// scenario: open_vault\n#[test]\nfn a() {}\n// No newline after this.",
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(0), "{errors}");
+}
