@@ -57,6 +57,11 @@ impl RealDisk {
     /// file keeps what it has. Where the system refuses a mode, as on FAT32, what it
     /// gives by itself stays.
     ///
+    /// On Linux a default access list goes before the mode. It is followed as by any
+    /// other program, so the user's own group can get more than it has there. A list
+    /// for the directory alone is not passed on: whoever it names gets what their group
+    /// or everybody gets, be it more or less.
+    ///
     /// On Windows this is the same as [`RealDisk::new`].
     pub fn shared(root: impl Into<PathBuf>) -> RealDisk {
         RealDisk {
@@ -255,38 +260,94 @@ mod system {
     }
 
     pub fn create_dir(place: &Place, is_shared: bool) -> io::Result<()> {
-        let mode = new_mode(place, is_shared)?;
-        mkdirat(&place.folder, &place.name, mode)?;
+        let rights = Rights::of(place, is_shared, Mode::from_raw_mode(0o7777))?;
+        mkdirat(&place.folder, &place.name, rights.at_once)?;
         if is_shared {
-            pass_rights_to_folder(place, mode);
+            pass_rights_to_folder(place, rights);
         }
         Ok(())
     }
 
     pub fn create_file(place: &Place, is_shared: bool) -> io::Result<File> {
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
-        let mode = new_mode(place, is_shared)? & Mode::from_raw_mode(0o666);
-        let made = retry_on_intr(|| openat(&place.folder, &place.name, flags, mode))?;
+        let rights = Rights::of(place, is_shared, Mode::from_raw_mode(0o666))?;
+        let name = &place.name;
+        let made = retry_on_intr(|| openat(&place.folder, name, flags, rights.at_once))?;
         if is_shared {
-            pass_rights(&made, mode);
+            pass_rights(&made, rights);
         }
         Ok(made.into())
     }
 
-    /// For a folder. A file gets the same without the bits for executing.
-    fn new_mode(place: &Place, is_shared: bool) -> io::Result<Mode> {
-        let folder = if is_shared {
-            Mode::from_raw_mode(fstat(&place.folder)?.st_mode)
-        } else {
-            Mode::empty()
-        };
-        Ok(folder | Mode::RWXU)
+    /// For what is new in a folder.
+    #[derive(Clone, Copy)]
+    pub struct Rights {
+        pub at_once: Mode,
+        /// `None` if the system does the rest.
+        pub then: Option<Mode>,
     }
 
-    /// Adds what the umask and the system have kept back. A file system without such
-    /// rights can refuse or show more than was asked for: then its own rights hold.
-    fn pass_rights(made: &OwnedFd, mode: Mode) {
-        if let Ok(has) = fstat(made)
+    impl Rights {
+        fn of(place: &Place, is_shared: bool, possible: Mode) -> io::Result<Rights> {
+            if !is_shared {
+                let at_once = Mode::RWXU & possible;
+                return Ok(Rights {
+                    at_once,
+                    then: None,
+                });
+            }
+            let folder = &place.folder;
+            let mode = Mode::from_raw_mode(fstat(folder)?.st_mode) | Mode::RWXU;
+            let for_new = access_list(folder, "system.posix_acl_default");
+            Ok(Rights::from_folder(mode & possible, for_new))
+        }
+
+        /// From the mode of the folder and its access list for what is new.
+        fn from_folder(mode: Mode, for_new: List) -> Rights {
+            match for_new {
+                // The system follows it instead of the umask, and a change of the mode
+                // would go against it.
+                Ok(_) => Rights {
+                    at_once: mode,
+                    then: None,
+                },
+                Err(Errno::NODATA | Errno::NOTSUP) => Rights {
+                    at_once: mode,
+                    then: Some(mode),
+                },
+                // It is not known whether there is one. Rather too little than too much.
+                Err(_) => Rights {
+                    at_once: mode,
+                    then: None,
+                },
+            }
+        }
+    }
+
+    type List = rustix::io::Result<Vec<u8>>;
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn access_list(folder: &OwnedFd, name: &str) -> List {
+        use std::os::fd::AsRawFd;
+        // A folder that is only passed does not tell it by itself.
+        let path = format!("/proc/self/fd/{}", folder.as_raw_fd());
+        // The longest that Linux allows.
+        let mut list = vec![0; 1 << 16];
+        let len = rustix::fs::getxattr(path, name, &mut list[..])?;
+        list.truncate(len);
+        Ok(list)
+    }
+
+    /// Elsewhere a list is apart from the mode, and nothing here changes it.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn access_list(_: &OwnedFd, _: &str) -> List {
+        Err(Errno::NODATA)
+    }
+
+    /// Adds what was kept back. A file system without such rights can refuse or show
+    /// more than was asked for: then its own rights hold.
+    fn pass_rights(made: &OwnedFd, rights: Rights) {
+        if let (Some(mode), Ok(has)) = (rights.then, fstat(made))
             && !Mode::from_raw_mode(has.st_mode).contains(mode)
         {
             let _ = fchmod(made, mode);
@@ -295,13 +356,13 @@ mod system {
 
     /// The new folder is empty. Another one can have its name by now, as a private one
     /// of the same owner.
-    pub fn pass_rights_to_folder(place: &Place, mode: Mode) {
+    pub fn pass_rights_to_folder(place: &Place, rights: Rights) {
         let is_dot = |name: &CStr| matches!(name.to_bytes(), b"." | b"..");
         if let Ok(made) = open(place, OFlags::RDONLY | OFlags::DIRECTORY)
             && let Ok(mut inside) = Dir::read_from(&made)
             && inside.all(|entry| entry.is_ok_and(|entry| is_dot(entry.file_name())))
         {
-            pass_rights(&made, mode);
+            pass_rights(&made, rights);
         }
     }
 
@@ -778,10 +839,14 @@ mod tests {
         let link = disk.resolve("link").unwrap();
         symlink("empty", dir.path().join("link")).unwrap();
         let mode = Mode::from_raw_mode(0o750);
+        let rights = system::Rights {
+            at_once: mode,
+            then: Some(mode),
+        };
         for place in ["new", "private"].map(|name| disk.resolve(name).unwrap()) {
-            system::pass_rights_to_folder(&place, mode);
+            system::pass_rights_to_folder(&place, rights);
         }
-        system::pass_rights_to_folder(&link, mode);
+        system::pass_rights_to_folder(&link, rights);
         let modes = ["new", "private", "empty"].map(|name| {
             let found = dir.path().join(name).metadata().unwrap();
             found.permissions().mode() & 0o777
