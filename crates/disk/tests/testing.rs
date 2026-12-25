@@ -527,6 +527,17 @@ fn where_case_is_ignored_any_case_names_the_file() {
     assert_eq!(disk.read("f", 9).unwrap(), b"1234");
 }
 
+/// Whoever needs an order has to make it.
+#[test]
+fn names_come_in_no_useful_order() {
+    let disk = TestDisk::new();
+    for name in ["a", "b", "c"] {
+        disk.create(name, b"").unwrap();
+    }
+    let names = disk.list("").unwrap().into_iter().map(|(name, _)| name);
+    assert!(!names.is_sorted());
+}
+
 // From oddbench-org/clatra crates/storage/src/testing.rs#L1-L971 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.
 /// What is left of files that were flushed and only written, over many power
 /// losses: how often each was whole.

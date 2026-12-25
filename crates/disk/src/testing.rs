@@ -637,7 +637,9 @@ impl Disk for TestDisk {
             Node::File { .. } => NodeKind::File,
             Node::Dir { .. } => NodeKind::Directory,
         };
-        Ok(names.iter().map(|(n, i)| (n.clone(), kind(i))).collect())
+        // Sorted names would hide that a real disk does not sort them.
+        let names = names.iter().rev();
+        Ok(names.map(|(n, i)| (n.clone(), kind(i))).collect())
     }
 
     fn create_dir(&self, path: &str) -> io::Result<()> {
