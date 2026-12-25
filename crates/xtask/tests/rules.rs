@@ -376,3 +376,41 @@ fn only_listed_platforms_count() {
         assert!(found, "{system} on {processor}: {errors}");
     }
 }
+
+/// What is at or under `crates/providers` talks to a storage, at any depth.
+#[test]
+fn nested_folders_hold_providers_too() {
+    let mut probe = Probe::new("nested");
+    probe.member("crypto", "");
+    let crypto = r#"capsella-crypto = { path = "../../../crypto" }"#;
+    probe.member(
+        "providers/cloud/dropbox",
+        &format!("[dependencies]\n{crypto}\n"),
+    );
+    let dropbox = r#"capsella-dropbox = { path = "../providers/cloud/dropbox" }"#;
+    probe.member("vault", &format!("[dependencies]\n{dropbox}\n"));
+    let (code, errors) = probe.run();
+    assert_eq!(code, Some(1), "{errors}");
+    for expected in [
+        "capsella-vault -> capsella-dropbox: an offline crate must not depend",
+        "capsella-dropbox -> capsella-crypto: sync and providers must not depend",
+    ] {
+        assert!(errors.contains(expected), "{expected}: {errors}");
+    }
+
+    // A crate that sits at `crates/providers` itself is one of them.
+    let mut probe = Probe::new("providers-itself");
+    probe.member("crypto", "");
+    let crypto = r#"capsella-crypto = { path = "../crypto" }"#;
+    probe.member("providers", &format!("[dependencies]\n{crypto}\n"));
+    let providers = r#"capsella-providers = { path = "../providers" }"#;
+    probe.member("vault", &format!("[dependencies]\n{providers}\n"));
+    let (code, errors) = probe.run();
+    assert_eq!(code, Some(1), "{errors}");
+    for expected in [
+        "capsella-vault -> capsella-providers: an offline crate must not depend",
+        "capsella-providers -> capsella-crypto: sync and providers must not depend",
+    ] {
+        assert!(errors.contains(expected), "{expected}: {errors}");
+    }
+}

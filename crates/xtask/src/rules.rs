@@ -68,8 +68,8 @@ fn offline(node: &Node) -> bool {
 }
 
 fn sync_or_provider(node: &Node) -> bool {
-    let parent = node.folder.parent();
-    node.name == "capsella-sync" || parent.is_some_and(|p| p.ends_with("crates/providers"))
+    let mut folders = node.folder.ancestors();
+    node.name == "capsella-sync" || folders.any(|f| f.ends_with("crates/providers"))
 }
 
 const RULES: &[Rule] = &[
