@@ -137,11 +137,14 @@ fn compare(root: &Path, source: &Source, copy: Option<&Copy>) -> Result<(), Stri
     let file = format!("{}:{}", source.commit, source.path);
     let text = git(&clone, &["cat-file", "blob", &file])
         .map_err(|error| format!("cannot be compared with {project}: {error}"))?;
-    let lines = text.split_inclusive('\n').skip(source.first - 1);
-    let named: Vec<&str> = lines.take(source.last - source.first + 1).collect();
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let named = lines.get(source.first - 1..source.last).ok_or_else(|| {
+        let count = lines.len();
+        format!("cannot be compared with {project}: the file has {count} lines")
+    })?;
     for (place, below) in &copy.below {
         let below: Vec<&str> = below.split_inclusive('\n').collect();
-        let same = below.iter().zip(&named).take_while(|(a, b)| a == b).count();
+        let same = below.iter().zip(named).take_while(|(a, b)| a == b).count();
         if same < named.len() {
             let line = source.first + same;
             return Err(format!(

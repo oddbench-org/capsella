@@ -524,3 +524,36 @@ fn moved_and_deleted_files_are_no_obstacle() {
     sample.commit("capsella");
     assert_eq!(sample.run(), (Some(0), String::new()));
 }
+
+/// Without the lines, or the whole hash, nobody can find the source again.
+#[test]
+fn origin_names_the_lines() {
+    let sample = Sample::new("names-lines");
+    let good = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let commit = sample.git("clatra", &["rev-parse", "HEAD"]);
+    let commit = commit.trim();
+    for line in [
+        good.replace("#L3-L5", ""),
+        good.replace("#L3-L5", "#L5-L3"),
+        good.replace("#L3-L5", "#L0-L3"),
+        good.replace("#L3-L5", "#L03-L5"),
+        good.replace("#L3-L5", "#L3-L+5"),
+        good.replace(commit, &commit[..12]),
+        good.replace(commit, &commit.to_uppercase()),
+        good.replace(commit, "main"),
+    ] {
+        sample.list(&[("crates/format/src/cbor.rs", &good)]);
+        sample.write(CBOR, &format!("{line}\n{CODE}"));
+        sample.fails(&["cbor.rs:1: names a source, but not as in AGENTS.md: "]);
+        sample.list(&[("crates/format/src/cbor.rs", &line)]);
+        sample.fails(&["BORROWED.md: unclear: "]);
+    }
+
+    // The source has seven lines.
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L8");
+    let rest = source_text().replace("//! Numbers.\n\n", "");
+    sample.write(CBOR, &format!("{line}\n{rest}"));
+    sample.list(&[("crates/format/src/cbor.rs", &line)]);
+    sample.commit("capsella");
+    sample.fails(&["cbor.rs:1: cannot be compared with clatra: the file has 7 lines"]);
+}
