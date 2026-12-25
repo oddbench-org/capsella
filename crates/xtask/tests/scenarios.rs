@@ -321,3 +321,17 @@ fn second_argument_is_a_usage_error() {
     assert_eq!(code, Some(2), "{errors}");
     assert!(errors.contains("usage: cargo xtask scenarios"), "{errors}");
 }
+
+#[test]
+fn only_a_comment_line_is_a_mark() {
+    let tree = Tree::new(
+        "own-line",
+        "### open_vault\n",
+        "#[test]\nfn a() {} // scenario: open_vault\n/// scenario: open_vault\n#[test]\nfn b() {}\n",
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("`open_vault` has no test"), "{errors}");
+}
