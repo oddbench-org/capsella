@@ -1404,3 +1404,66 @@ app the page address when a suggestion is chosen. So the rule "host name" works
 there as "site with subdomains". Entries with the rules "starts with", "exact
 address", "regular expression" and "never" do not get into the suggestions. They
 are chosen in the window of the app. AutoFill on macOS needs such a list too.
+
+### Desktop interface
+
+Slint is chosen: it has fewer dependencies, uses less memory and keeps a stable
+API longer. The comparison with the closest alternative, GPUI Kit, was made on
+24 December 2026 from source code and others' measurements.
+
+| What we compare | Slint 1.19 | GPUI Kit 1.1 on GPUI 0.3 |
+| --- | --- | --- |
+| Ready elements | The basic ones: lists, a table, fields, menus | [More than 75](https://github.com/longbridge/gpui-kit): also forms, notifications, a settings screen, a command palette |
+| Language | `.slint` markup and Rust | Only Rust |
+| Password field and screen readers | [Gives out the password as it is](https://github.com/slint-ui/slint/blob/v1.19.1/internal/compiler/widgets/fluent/lineedit.slint#L14) | Hides it, there is a test |
+| Interface tests | There is a library, but it is internal and has no promise of stability | Included in the kit, they check accessibility too |
+| Proven in large desktop programs | Little, the main use is embedded screens | GPUI in the Zed editor, Kit in Longbridge Pro |
+| Idle memory on Slint 1.18.1 and GPUI Component 0.13, [an independent measurement](https://github.com/HeyVasily/rust-desktop-comparison) | 10 MiB Windows, 16 macOS, 17 Linux | 23 MiB Windows, 28 macOS, 155 Linux without a graphics card |
+| API stability | 1.x since 2023 | Kit 1.x since 14 December; GPUI has [53 notes on breaking changes](https://github.com/zed-industries/gpui/tree/main/release_notes/breaking) for the next release |
+| Third-party crates | From 239 to 334 depending on the OS | From 368 to 499 |
+| Tray icon | Built in | A third-party crate is needed |
+| Without a graphics card | Draws by itself | Only through software emulation |
+| License | GPLv3, or a free one with attribution, or a paid one | Apache 2.0 without conditions |
+
+Input in different languages and screen reader support are in both, and both
+take almost no processor when idle. We rejected egui: new releases break
+compatibility. We rejected iced: there is no screen reader support. We rejected
+separate interfaces in SwiftUI, GTK and WinUI: three would have to be written.
+
+Rules:
+
+1. **A trial before the start.** Subproject 2 begins with a small trial of Slint
+   on macOS, Windows and Linux: a list of 10,000 entries, search, an entry card,
+   a password field. Screen reader support, input in different languages and
+   memory are checked. There are no keys and no rules in the window, so the
+   interface can be replaced without touching the rest of the code.
+2. **Our own password field.** The standard field of Slint 1.19.1 [passes the
+   entered
+   password](https://github.com/slint-ui/slint/blob/v1.19.1/internal/compiler/widgets/fluent/lineedit.slint#L14)
+   to screen readers as it is, although [AccessKit requires passing only the
+   mask](https://github.com/AccessKit/accesskit/blob/main/accesskit/src/lib.rs).
+   Our field passes the mask.
+3. **A separate process for the vault password.** Neither Slint nor GPUI erases
+   the entered text from memory. So the vault password is entered in a small
+   separate window, and its process ends right after the input. The window shows
+   the keyboard layout and Caps Lock and lets one look at what was entered. The
+   YubiKey PIN on macOS and Linux is entered there too. On Windows the system
+   window asks for it.
+
+### Browser extension
+
+1. Does not store the vault or the keys. Asks the agent for a list of matching
+   entries without passwords, then for one chosen entry.
+2. Shows the list in its own window, not inside the page. So a site cannot
+   substitute a click.
+3. Takes the address from the browser, not from the page, and passes it to the
+   agent. The agent decides which entries match, by the rules of the section
+   "Address matching".
+4. By default it fills only after an action of the owner. Fill on page load is
+   turned on in the settings. Does not fill frames of other sites. Fills pages
+   without HTTPS only if the owner has allowed it for a particular entry, for
+   example for a home router.
+5. At the first connection the app and the extension show the same code, and the
+   owner compares it.
+6. Does not load site icons and sends nothing to the network.
+7. Does not use prebuilt third-party JavaScript libraries.
