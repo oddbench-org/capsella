@@ -3,8 +3,8 @@
 Capsella is going to be a password manager whose encrypted vault belongs to
 its owner, syncs through any storage and needs no server.
 
-> **Warning.** The format is not frozen, and Capsella must not yet hold the only
-> copy of your passwords.
+> **Warning.** The format is not frozen and has had no outside review. Do not
+> use Capsella for real passwords.
 
 Nothing works yet: the `capsella` program only prints its version.
 

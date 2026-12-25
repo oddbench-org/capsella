@@ -22,11 +22,18 @@ fn words(file: &str) -> String {
         .join(" ")
 }
 
+/// The readme and the security policy carry the same warning.
 #[test]
 fn readme_warns() {
-    assert!(words("README.md").contains(
-        "The format is not frozen, and Capsella must not yet hold the only copy of your passwords."
-    ));
+    for file in ["README.md", "SECURITY.md"] {
+        assert!(
+            words(file).contains(
+                "The format is not frozen and has had no outside review. \
+                 Do not use Capsella for real passwords."
+            ),
+            "{file}"
+        );
+    }
 }
 
 /// Outside changes need an agreement with contributors first.
