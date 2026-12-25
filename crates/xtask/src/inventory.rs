@@ -39,6 +39,7 @@ impl Source<'_> {
         let (file, lines) = rest.split_once("#L")?;
         let (repository, path) = file.split_once(' ')?;
         let (first, last) = lines.split_once("-L")?;
+        repository.strip_prefix("oddbench-org/")?;
         Some(Source {
             repository,
             path,
@@ -56,6 +57,23 @@ pub fn origin(line: &str) -> Option<Source<'_>> {
     let text = line.strip_prefix("// From ");
     let text = text.or_else(|| line.strip_prefix("# From "))?;
     Source::parse(text.strip_suffix('.')?)
+}
+
+/// Whether the text says that something comes from another repository, in whatever
+/// form. The bare name of a project passes, and so do a plain link and a short
+/// hash without the name of the organisation.
+pub fn names_source(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let mut others = lower.split("oddbench-org/").skip(1);
+    let other = others.any(|rest| !rest.starts_with("capsella"));
+    let mut ranges = text.split("#L").skip(1);
+    let lines = ranges.any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).collect();
+    let hash = words
+        .iter()
+        .any(|word| is_hash(word, 40) || is_hash(word, 64));
+    let placed = words.contains(&"from") || words.contains(&"at");
+    placed && (other || lines || hash) || other && (lines || !text.contains("://"))
 }
 
 /// What `In this repository` lists: files, each with every provenance line in it.

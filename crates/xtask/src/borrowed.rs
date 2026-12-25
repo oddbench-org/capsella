@@ -4,9 +4,12 @@
 //! the form. A file counts after `git add`.
 //!
 //! What the command cannot see:
-//! - borrowed code without a provenance line, or with one of another form;
+//! - borrowed code without a provenance line. A comment that looks like one is
+//!   reported, unless it only names a project, links to it or gives a short hash
+//!   without the name of the organisation;
 //! - a provenance line in a Markdown file;
-//! - that a line belongs to a string, in a file that is not Rust: it counts;
+//! - in a file that is not Rust, a comment that begins with anything but `#`, `//`,
+//!   `/*` or `<!--`, and that one of these belongs to a string: it counts;
 //! - lists of words and passwords: `tests/inventory.rs` checks them.
 //!
 //! Not checked yet: what `BORROWED.md` lists although it is not here, the license,
@@ -18,29 +21,37 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-use crate::inventory::{copies, origin};
+use crate::inventory::{copies, names_source, origin};
 use crate::links::{markdown, read, tracked};
 use crate::scenarios::split;
 
-/// The provenance lines of a file, each with its number.
-fn origins<'a>(file: &str, text: &'a str) -> Result<Vec<(usize, &'a str)>, String> {
-    let lines = text.lines().enumerate();
-    let mut lines: Vec<(usize, &str)> = lines.map(|(at, line)| (at + 1, line)).collect();
-    if file.ends_with(".rs") {
-        // Only what is in a comment counts.
-        let (_, comments) =
-            split(text).ok_or_else(|| format!("{file}: unfinished literal or comment"))?;
-        lines = Vec::new();
-        for (at, comment) in comments {
-            let first = text[..at].matches('\n').count() + 1;
-            let comment = comment.lines().enumerate();
-            lines.extend(comment.map(|(at, line)| (first + at, line)));
-        }
+/// What begins a comment in a file that is not Rust, at the start of a word.
+const SIGNS: [&str; 4] = ["#", "//", "/*", "<!--"];
+
+/// The comments of a file, line by line, each with its number.
+fn comments<'a>(file: &str, text: &'a str) -> Result<Vec<(usize, &'a str)>, String> {
+    if !file.ends_with(".rs") {
+        let comment = |line: &'a str| {
+            let mut words = line.char_indices().filter(|(at, _)| {
+                let before = line[..*at].chars().next_back();
+                before.is_none_or(char::is_whitespace)
+            });
+            let at = words.find(|(at, _)| SIGNS.iter().any(|sign| line[*at..].starts_with(sign)));
+            at.map(|(at, _)| line[at..].trim_end())
+        };
+        let lines = text.lines().enumerate();
+        return Ok(lines
+            .filter_map(|(at, line)| Some((at + 1, comment(line)?)))
+            .collect());
     }
-    let lines = lines
-        .into_iter()
-        .map(|(number, line)| (number, line.trim()));
-    Ok(lines.filter(|(_, line)| origin(line).is_some()).collect())
+    let (_, comments) =
+        split(text).ok_or_else(|| format!("{file}: unfinished literal or comment"))?;
+    let lines = comments.into_iter().flat_map(|(at, comment)| {
+        let first = text[..at].matches('\n').count() + 1;
+        let lines = comment.lines().enumerate();
+        lines.map(move |(at, line)| (first + at, line.trim()))
+    });
+    Ok(lines.collect())
 }
 
 /// Every broken rule; an error means that something could not be read.
@@ -51,7 +62,15 @@ fn check(root: &Path) -> Result<Vec<String>, String> {
     for file in tracked(root)?.iter().filter(|file| !markdown(file)) {
         let bytes = fs::read(root.join(file));
         let bytes = bytes.map_err(|error| format!("cannot read {file}: {error}"))?;
-        for (number, line) in origins(file, &String::from_utf8_lossy(&bytes))? {
+        for (number, line) in comments(file, &String::from_utf8_lossy(&bytes))? {
+            if origin(line).is_none() {
+                if names_source(line) {
+                    problems.push(format!(
+                        "{file}:{number}: names a source, but not as in AGENTS.md: {line}"
+                    ));
+                }
+                continue;
+            }
             if !listed.contains(&(file.as_str(), line)) {
                 problems.push(format!("{file}:{number}: not in BORROWED.md: {line}"));
             }
