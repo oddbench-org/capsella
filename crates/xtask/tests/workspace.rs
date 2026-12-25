@@ -43,3 +43,9 @@ fn dependencies_are_optimised_in_tests() {
         assert_eq!(packages[name]["opt-level"].as_integer(), Some(3), "{name}");
     }
 }
+
+#[test]
+fn xtask_alias_runs_this_package() {
+    let alias = &read(".cargo/config.toml")["alias"]["xtask"];
+    assert_eq!(alias.as_str(), Some("run --package capsella-xtask --"));
+}
