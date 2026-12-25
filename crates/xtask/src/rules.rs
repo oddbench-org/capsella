@@ -48,11 +48,27 @@ struct Rule {
     broken: &'static str,
 }
 
-const RULES: &[Rule] = &[Rule {
-    applies: |from| OFFLINE.contains(&from.name),
-    forbids: |to| NETWORK.split_whitespace().any(|name| name == to.name),
-    broken: "a network crate in a crate that stays offline",
-}];
+fn offline(node: &Node) -> bool {
+    OFFLINE.contains(&node.name)
+}
+
+fn sync_or_provider(node: &Node) -> bool {
+    let parent = node.folder.parent();
+    node.name == "capsella-sync" || parent.is_some_and(|p| p.ends_with("crates/providers"))
+}
+
+const RULES: &[Rule] = &[
+    Rule {
+        applies: offline,
+        forbids: |to| NETWORK.split_whitespace().any(|name| name == to.name),
+        broken: "a network crate in a crate that stays offline",
+    },
+    Rule {
+        applies: offline,
+        forbids: sync_or_provider,
+        broken: "an offline crate must not depend on sync or a provider",
+    },
+];
 
 /// A crate as the rules see it.
 struct Node<'a> {
