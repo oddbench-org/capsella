@@ -20,11 +20,11 @@ const MAX_LEN: usize = 64 << 20;
 pub enum Fault {
     /// This and every later operation fails until [`TestDisk::restart`].
     PowerLoss,
-    /// Only this operation fails, as when the disk is full. A failed
-    /// [`Disk::sync`] loses the data written before it, as on Linux: flushing
-    /// again reports success although the data never reaches the disk. That
-    /// goes for every file of the device: the system may have handed any of
-    /// it to the drive by itself.
+    /// Only this operation fails. A write is half done then, and
+    /// [`Disk::set_len`] is done in full. A failed [`Disk::sync`] loses the data
+    /// written before it, as on Linux: flushing again reports success although
+    /// the data never reaches the disk. That goes for every file of the device:
+    /// the system may have handed any of it to the drive by itself.
     Once,
     /// This operation works, but just before it a flush of something else on
     /// the device fails, and only [`Disk::failed_flushes`] tells.
@@ -32,6 +32,29 @@ pub enum Fault {
     /// As [`Fault::Once`], but every later change fails too until
     /// [`TestDisk::resume`], as on a disk that may only be read. Reading works.
     ReadOnly,
+    /// As [`Fault::Once`], but the disk stays full until [`TestDisk::resume`]:
+    /// only removing, flushing and reading work. A rename needs room too, as on
+    /// APFS.
+    NoSpace,
+    /// Only this operation fails, and nothing of it is done, as without the
+    /// right to it.
+    Denied,
+}
+
+impl Fault {
+    fn error(self) -> io::Error {
+        match self {
+            Fault::ReadOnly => ErrorKind::ReadOnlyFilesystem.into(),
+            Fault::NoSpace => ErrorKind::StorageFull.into(),
+            Fault::Denied => ErrorKind::PermissionDenied.into(),
+            _ => io::Error::other("injected fault"),
+        }
+    }
+}
+
+/// The end of an operation that this fault has hit.
+fn broken(fault: Option<Fault>) -> io::Result<()> {
+    fault.map_or(Ok(()), |fault| Err(fault.error()))
 }
 
 /// A disk in memory. After a power loss only flushed data is sure to be there;
@@ -45,6 +68,8 @@ struct State {
     nodes: Vec<Node>,
     /// Operations left until the fault.
     fault: Option<(usize, Fault)>,
+    /// A fault that goes on.
+    lasting: Option<Fault>,
     /// Reads left until one fails.
     read_fault: Option<usize>,
     /// Shared by the disks of one device, as is the next one.
@@ -124,6 +149,7 @@ impl TestDisk {
         TestDisk(Mutex::new(State {
             nodes: vec![Node::dir()],
             fault: None,
+            lasting: None,
             read_fault: None,
             is_off: Arc::default(),
             failed_flushes: Arc::default(),
@@ -199,6 +225,7 @@ impl TestDisk {
     pub fn resume(&self) -> bool {
         let mut state = self.state();
         state.is_off.store(false, Ordering::Relaxed);
+        state.lasting = None;
         state.fault.take().is_some() | state.read_fault.take().is_some()
     }
 
@@ -207,7 +234,7 @@ impl TestDisk {
     pub fn restart(&self, seed: u64) {
         let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let mut state = self.state();
-        (state.fault, state.read_fault) = (None, None);
+        (state.fault, state.lasting, state.read_fault) = (None, None, None);
         state.is_off.store(false, Ordering::Relaxed);
         state.locks.clear();
         for node in &mut state.nodes {
@@ -238,7 +265,7 @@ impl TestDisk {
         let mut state = self.powered()?;
         if let Some(left) = state.read_fault {
             state.read_fault = left.checked_sub(1);
-            state.broken(left == 0)?;
+            broken((left == 0).then_some(Fault::Once))?;
         }
         Ok(state)
     }
@@ -258,47 +285,50 @@ impl TestDisk {
         Ok(content)
     }
 
-    /// Takes the state for a changing operation; the flag tells that it has to
-    /// be broken.
-    fn changing(&self) -> io::Result<(MutexGuard<'_, State>, bool)> {
+    /// Takes the state for a changing operation, with the fault that hits it.
+    fn changing(&self, needs_room: bool) -> io::Result<(MutexGuard<'_, State>, Option<Fault>)> {
         let mut state = self.powered()?;
-        let Some((left, fault)) = state.fault else {
-            return Ok((state, false));
+        let fault = match state.fault.take() {
+            Some((0, fault)) => Some(fault),
+            waiting => {
+                state.fault = waiting.map(|(left, fault)| (left - 1, fault));
+                let lasting = state.lasting;
+                lasting.filter(|fault| needs_room || *fault == Fault::ReadOnly)
+            }
         };
-        if left > 0 {
-            state.fault = Some((left - 1, fault));
-            return Ok((state, false));
+        match fault {
+            Some(Fault::ReadOnly | Fault::NoSpace) => state.lasting = fault,
+            Some(Fault::PowerLoss) => state.is_off.store(true, Ordering::Relaxed),
+            Some(Fault::Denied) => return Err(Fault::Denied.error()),
+            Some(Fault::Elsewhere) => {
+                state.failed_flushes.fetch_add(1, Ordering::Relaxed);
+                drop(state);
+                return Ok((self.powered()?, None));
+            }
+            Some(Fault::Once) | None => {}
         }
-        state.fault = (fault == Fault::ReadOnly).then_some((0, fault));
-        if fault == Fault::Elsewhere {
-            state.failed_flushes.fetch_add(1, Ordering::Relaxed);
-            drop(state);
-            return Ok((self.powered()?, false));
-        }
-        if fault == Fault::PowerLoss {
-            state.is_off.store(true, Ordering::Relaxed);
-        }
-        Ok((state, true))
+        Ok((state, fault))
     }
 
     /// Changes names in one or two directories. If broken by a power loss, the
     /// change may still have reached the disk; otherwise nothing happens.
     fn rename_nodes(
         &self,
+        needs_room: bool,
         plan: impl Fn(&State) -> io::Result<Vec<(usize, Vec<(String, Option<usize>)>)>>,
     ) -> io::Result<()> {
-        let (mut state, is_broken) = self.changing()?;
+        let (mut state, fault) = self.changing(needs_room)?;
         let changes = plan(&state)?;
-        if !is_broken || state.is_off() {
+        if fault.is_none() || state.is_off() {
             for (dir, change) in changes {
                 state.change_names(dir, change);
             }
         }
-        state.broken(is_broken)
+        broken(fault)
     }
 
     fn change_file(&self, path: &str, change: Change) -> io::Result<()> {
-        let (mut state, is_broken) = self.changing()?;
+        let (mut state, fault) = self.changing(true)?;
         let index = state.file(path)?;
         let len = match &change {
             Change::Write(at, bytes) => at.saturating_add(bytes.len()),
@@ -308,24 +338,24 @@ impl TestDisk {
             return Err(too_large());
         }
         let change = match change {
-            Change::Write(at, bytes) if is_broken => {
+            Change::Write(at, bytes) if fault.is_some() => {
                 Change::Write(at, bytes[..bytes.len() / 2].to_vec())
             }
             change => change,
         };
         state.nodes[index].change(change);
-        state.broken(is_broken)
+        broken(fault)
     }
 
     fn flush(&self, path: &str, find: fn(&State, &str) -> io::Result<usize>) -> io::Result<()> {
-        let (mut state, is_broken) = self.changing()?;
+        let (mut state, fault) = self.changing(false)?;
         let index = find(&state, path)?;
-        if is_broken {
+        if fault.is_some() {
             state.failed_flushes.fetch_add(1, Ordering::Relaxed);
         } else {
             state.nodes[index].flush();
         }
-        state.broken(is_broken)
+        broken(fault)
     }
 
     /// Everything that was written or named so far, as another program sees
@@ -348,14 +378,6 @@ impl TestDisk {
 }
 
 impl State {
-    fn broken(&self, is_broken: bool) -> io::Result<()> {
-        match self.fault {
-            _ if !is_broken => Ok(()),
-            Some((_, Fault::ReadOnly)) => Err(ErrorKind::ReadOnlyFilesystem.into()),
-            _ => Err(io::Error::other("injected fault")),
-        }
-    }
-
     fn is_off(&self) -> bool {
         self.is_off.load(Ordering::Relaxed)
     }
@@ -572,24 +594,24 @@ impl Disk for TestDisk {
     }
 
     fn create_dir(&self, path: &str) -> io::Result<()> {
-        let (mut state, is_broken) = self.changing()?;
-        if !is_broken || state.is_off() {
+        let (mut state, fault) = self.changing(true)?;
+        if fault.is_none() || state.is_off() {
             state.add(path, Node::dir())?;
         }
-        state.broken(is_broken)
+        broken(fault)
     }
 
     fn create(&self, path: &str, content: &[u8]) -> io::Result<()> {
-        let (mut state, is_broken) = self.changing()?;
+        let (mut state, fault) = self.changing(true)?;
         state.add(path, Node::file())?;
-        let len = if is_broken {
+        let len = if fault.is_some() {
             content.len() / 2
         } else {
             content.len()
         };
         let index = state.find(path)?;
         state.nodes[index].change(Change::Write(0, content[..len].to_vec()));
-        state.broken(is_broken)
+        broken(fault)
     }
 
     fn write_at(&self, path: &str, offset: u64, bytes: &[u8]) -> io::Result<()> {
@@ -603,7 +625,7 @@ impl Disk for TestDisk {
     }
 
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-        self.rename_nodes(|state| {
+        self.rename_nodes(true, |state| {
             let node = state.find(from)?;
             // Not the node itself under its name in another case.
             if state
@@ -634,7 +656,7 @@ impl Disk for TestDisk {
         if let Some((path, content)) = late {
             self.create(&path, &content)?;
         }
-        self.rename_nodes(|state| {
+        self.rename_nodes(true, |state| {
             let node = state.find(from)?;
             if state.find(to).is_ok() {
                 return Err(ErrorKind::AlreadyExists.into());
@@ -652,7 +674,7 @@ impl Disk for TestDisk {
     }
 
     fn remove_file(&self, path: &str) -> io::Result<()> {
-        self.rename_nodes(|state| {
+        self.rename_nodes(false, |state| {
             state.file(path)?;
             let (dir, name) = state.place(path)?;
             Ok(vec![(dir, vec![(state.key(dir, &name), None)])])
