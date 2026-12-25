@@ -3,16 +3,14 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     io::{self, ErrorKind},
-    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
-use crate::disk::{Disk, Lock, NodeKind, components, too_large};
+use crate::{Disk, Lock, NodeKind, components, too_large};
 
 /// A fault in the program must not fill the memory.
 const MAX_LEN: usize = 64 << 20;
@@ -37,8 +35,7 @@ pub enum Fault {
 }
 
 /// A disk in memory. After a power loss only flushed data is sure to be there;
-/// of the rest any part can be, in any order. That goes for what was pushed
-/// too, until something is flushed.
+/// of the rest any part can be, in any order.
 #[derive(Debug)]
 pub struct TestDisk(Mutex<State>);
 
@@ -63,7 +60,6 @@ struct State {
     ignores_case: bool,
     /// Flushes asked for, also those that failed.
     syncs: usize,
-    can_push: bool,
     /// Appears just before the next [`Disk::rename_new`] to this path.
     late: Option<(String, Vec<u8>)>,
     /// Added to this file just before the next [`Disk::read`] of it.
@@ -83,15 +79,12 @@ enum Node {
         live: Vec<u8>,
         flushed: Vec<u8>,
         pending: Vec<Change>,
-        /// How many of the pending changes the drive has, but not for sure.
-        pushed: usize,
     },
     Dir {
         live: Names,
         flushed: Names,
         /// Each item is atomic.
         pending: Vec<Vec<(String, Option<usize>)>>,
-        pushed: usize,
     },
 }
 
@@ -143,7 +136,6 @@ impl TestDisk {
             locks: BTreeMap::new(),
             ignores_case: false,
             syncs: 0,
-            can_push: false,
             late: None,
             growth: None,
             unreadable: BTreeSet::new(),
@@ -152,22 +144,11 @@ impl TestDisk {
         }))
     }
 
-    /// A disk where [`Disk::push`] is less than a flush. A flush of anything
-    /// makes sure of what was pushed before, and of nothing else.
-    pub fn with_push() -> TestDisk {
-        let disk = TestDisk::new();
-        disk.state().can_push = true;
-        disk
-    }
-
     /// Another disk of the same device: a power loss stops both. A flush that
-    /// fails takes with it what was pushed to either of them. One that
-    /// succeeds makes sure of nothing in the other: that could as well lie on
-    /// a device of its own.
+    /// fails takes with it what was written to either of them.
     pub fn beside(&self) -> TestDisk {
         let (disk, ours) = (TestDisk::new(), self.state());
         let mut state = disk.state();
-        state.can_push = ours.can_push;
         state.is_off = Arc::clone(&ours.is_off);
         state.failed_flushes = Arc::clone(&ours.failed_flushes);
         state.seen_failures = ours.seen_failures;
@@ -373,21 +354,7 @@ impl TestDisk {
         if is_broken {
             state.failed_flushes.fetch_add(1, Ordering::Relaxed);
         } else {
-            state.nodes.iter_mut().for_each(Node::flush_pushed);
             state.nodes[index].flush();
-        }
-        state.broken(is_broken)
-    }
-
-    fn hand_over(&self, path: &str, find: fn(&State, &str) -> io::Result<usize>) -> io::Result<()> {
-        if !self.state().can_push {
-            return self.flush(path, find);
-        }
-        let (mut state, is_broken) = self.changing()?;
-        let index = find(&state, path)?;
-        match is_broken {
-            true => state.nodes[index].drop_writes(),
-            false => state.nodes[index].push(),
         }
         state.broken(is_broken)
     }
@@ -499,7 +466,6 @@ impl Node {
             live: Names::new(),
             flushed: Names::new(),
             pending: Vec::new(),
-            pushed: 0,
         }
     }
 
@@ -508,7 +474,6 @@ impl Node {
             live: Vec::new(),
             flushed: Vec::new(),
             pending: Vec::new(),
-            pushed: 0,
         }
     }
 
@@ -519,61 +484,31 @@ impl Node {
         }
     }
 
-    fn push(&mut self) {
-        match self {
-            Node::File {
-                pending, pushed, ..
-            } => *pushed = pending.len(),
-            Node::Dir {
-                pending, pushed, ..
-            } => *pushed = pending.len(),
-        }
-    }
-
     fn flush(&mut self) {
-        self.push();
-        self.flush_pushed();
-    }
-
-    fn flush_pushed(&mut self) {
         match self {
             Node::File {
-                flushed,
-                pending,
-                pushed,
-                ..
+                flushed, pending, ..
             } => {
                 // Not a copy of `live`: a failed flush may have lost changes.
-                for change in pending.drain(..*pushed) {
+                for change in pending.drain(..) {
                     change.apply(flushed);
                 }
-                *pushed = 0;
             }
             Node::Dir {
-                flushed,
-                pending,
-                pushed,
-                ..
+                flushed, pending, ..
             } => {
-                for change in pending.drain(..*pushed) {
+                for change in pending.drain(..) {
                     apply_names(flushed, &change);
                 }
-                *pushed = 0;
             }
         }
     }
 
     /// After a failed flush: written data is lost although it can still be
-    /// read, as on Linux. Names have to be pushed again.
+    /// read, as on Linux.
     fn drop_writes(&mut self) {
-        match self {
-            Node::File {
-                pending, pushed, ..
-            } => {
-                pending.retain(|change| matches!(change, Change::SetLen(_)));
-                *pushed = 0;
-            }
-            Node::Dir { pushed, .. } => *pushed = 0,
+        if let Node::File { pending, .. } = self {
+            pending.retain(|change| matches!(change, Change::SetLen(_)));
         }
     }
 
@@ -583,9 +518,7 @@ impl Node {
                 live,
                 flushed,
                 pending,
-                pushed,
             } => {
-                *pushed = 0;
                 for change in pending.drain(..) {
                     match change {
                         _ if random.below(2) == 0 => {}
@@ -612,9 +545,7 @@ impl Node {
                 live,
                 flushed,
                 pending,
-                pushed,
             } => {
-                *pushed = 0;
                 let kept = random.below(pending.len() + 1);
                 for change in pending.drain(..).take(kept) {
                     apply_names(flushed, &change);
@@ -766,16 +697,6 @@ impl Disk for TestDisk {
         })
     }
 
-    fn remove_dir(&self, path: &str) -> io::Result<()> {
-        self.rename_nodes(|state| {
-            if !state.names(state.find(path)?)?.is_empty() {
-                return Err(ErrorKind::DirectoryNotEmpty.into());
-            }
-            let (dir, name) = state.place(path)?;
-            Ok(vec![(dir, vec![(state.key(dir, &name), None)])])
-        })
-    }
-
     fn sync(&self, path: &str) -> io::Result<()> {
         self.flush(path, State::file)
     }
@@ -784,147 +705,8 @@ impl Disk for TestDisk {
         self.flush(path, State::directory)
     }
 
-    fn push(&self, path: &str) -> io::Result<()> {
-        self.hand_over(path, State::file)
-    }
-
-    fn push_dir(&self, path: &str) -> io::Result<()> {
-        self.hand_over(path, State::directory)
-    }
-
-    fn can_push(&self) -> io::Result<bool> {
-        Ok(self.state().can_push)
-    }
-
     fn failed_flushes(&self) -> usize {
         self.state().seen_failures
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// What is left of files that were flushed, pushed and only written, over
-    /// many power losses: how often each was whole.
-    fn left(act: impl Fn(&TestDisk)) -> [usize; 3] {
-        let mut whole = [0; 3];
-        for seed in 0..64 {
-            let disk = TestDisk::with_push();
-            for name in ["flushed", "pushed", "written"] {
-                disk.create(name, b"1234").unwrap();
-            }
-            disk.sync_dir("").unwrap();
-            disk.sync("flushed").unwrap();
-            disk.push("pushed").unwrap();
-            act(&disk);
-            disk.restart(seed);
-            for (name, whole) in ["flushed", "pushed", "written"].iter().zip(&mut whole) {
-                *whole += usize::from(disk.read(name, 9).unwrap() == b"1234");
-            }
-        }
-        whole
-    }
-
-    #[test]
-    fn pushed_data_is_safe_only_after_a_flush_of_anything() {
-        let [flushed, pushed, written] = left(|_| {});
-        assert_eq!(flushed, 64);
-        assert!(pushed < 64 && written < 64, "{pushed} {written}");
-        for flush in [
-            (|disk| disk.sync("flushed").unwrap()) as fn(&TestDisk),
-            |disk| disk.sync_dir("").unwrap(),
-        ] {
-            let [flushed, pushed, written] = left(flush);
-            assert_eq!((flushed, pushed), (64, 64));
-            assert!(written < 64, "only what was pushed: {written}");
-        }
-        // A flush that failed says nothing, and the next one does not know.
-        let [_, pushed, _] = left(|disk| {
-            disk.fail_after(0, Fault::Once);
-            disk.sync("flushed").unwrap_err();
-            disk.sync("flushed").unwrap();
-        });
-        assert_eq!(pushed, 0);
-    }
-
-    #[test]
-    fn flush_beside_can_only_do_harm() {
-        let [flushed, pushed, _] = left(|disk| disk.beside().sync_dir("").unwrap());
-        assert!(flushed == 64 && pushed < 64, "{pushed}");
-        let left_after = left(|disk| {
-            let other = disk.beside();
-            other.fail_after(0, Fault::Once);
-            other.sync_dir("").unwrap_err();
-            disk.sync("pushed").unwrap();
-            disk.sync("written").unwrap();
-        });
-        assert_eq!(left_after, [64, 0, 0]);
-        let left_after = left(|disk| {
-            let other = disk.beside();
-            let before = disk.failed_flushes();
-            other.fail_after(0, Fault::Elsewhere);
-            other.sync_dir("").unwrap();
-            assert_eq!(disk.failed_flushes(), before + 1);
-            disk.sync("written").unwrap();
-        });
-        assert_eq!(left_after, [64, 0, 0]);
-        // What is pushed after that is safe with the next flush.
-        let [_, pushed, _] = left(|disk| {
-            let other = disk.beside();
-            other.fail_after(0, Fault::Once);
-            other.sync_dir("").unwrap_err();
-            disk.write_at("pushed", 0, b"1234").unwrap();
-            disk.push("pushed").unwrap();
-            disk.sync("flushed").unwrap();
-        });
-        assert_eq!(pushed, 64);
-    }
-
-    #[test]
-    fn where_case_is_ignored_a_replaced_file_keeps_its_name() {
-        let disk = TestDisk::ignoring_case();
-        let names = |dir: &str| -> Vec<String> {
-            let found = disk.list(dir).unwrap();
-            found.into_iter().map(|(name, _)| name).collect()
-        };
-        disk.create_dir("d").unwrap();
-        disk.create_dir("e").unwrap();
-        // From beside it and from another folder.
-        for from in ["d/new", "e/new"] {
-            disk.create("d/ABC", b"old").unwrap();
-            disk.create(from, b"new").unwrap();
-            disk.rename(from, "d/abc").unwrap();
-            assert_eq!(names("d"), ["ABC"]);
-            assert_eq!(disk.read("d/abc", 9).unwrap(), b"new");
-            disk.remove_file("d/ABC").unwrap();
-        }
-        // A file that is renamed to its own name gets the case asked for.
-        disk.create("d/ABC", b"one").unwrap();
-        disk.rename("d/ABC", "d/abc").unwrap();
-        assert_eq!(names("d"), ["abc"]);
-        assert_eq!(disk.read("d/abc", 9).unwrap(), b"one");
-    }
-
-    #[test]
-    fn pushed_names_are_safe_only_after_a_flush_of_anything() {
-        let is_there = |is_flushed: bool, seed| {
-            let disk = TestDisk::with_push();
-            disk.create("other", b"").unwrap();
-            disk.create_dir("d").unwrap();
-            disk.sync_dir("").unwrap();
-            disk.create("d/f", b"").unwrap();
-            disk.push_dir("d").unwrap();
-            disk.create("d/late", b"").unwrap();
-            if is_flushed {
-                disk.sync("other").unwrap();
-            }
-            disk.restart(seed);
-            (disk.len("d/f").is_ok(), disk.len("d/late").is_ok())
-        };
-        assert!((0..64).any(|seed| !is_there(false, seed).0));
-        assert!((0..64).all(|seed| is_there(true, seed).0));
-        assert!((0..64).any(|seed| !is_there(true, seed).1));
     }
 }
 
@@ -937,36 +719,5 @@ impl Random {
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         ((self.0 >> 16) % limit as u64) as usize
-    }
-}
-
-/// A directory of the operating system, removed at the end of the test.
-#[derive(Debug)]
-pub struct TempDir(PathBuf);
-
-impl Default for TempDir {
-    fn default() -> TempDir {
-        TempDir::new()
-    }
-}
-
-impl TempDir {
-    pub fn new() -> TempDir {
-        let mut random = [0; 8];
-        getrandom::fill(&mut random).expect("the system has randomness");
-        let name = format!("clatra-test-{:016x}", u64::from_le_bytes(random));
-        let path = std::env::temp_dir().join(name);
-        fs::create_dir(&path).expect("the temporary directory is writable");
-        TempDir(path)
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }

@@ -11,7 +11,15 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# A disk in memory that can fail and lose power, for tests only.
+testing = []
+
 # A rename that replaces nothing on macOS and Linux, and flags for opening a file
 # on every Unix: the standard library has neither.
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.7", default-features = false, features = ["std", "fs"] }
+
+# The tests of this crate need the feature too.
+[dev-dependencies]
+capsella-disk = { path = ".", features = ["testing"] }
