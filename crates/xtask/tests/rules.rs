@@ -1,10 +1,76 @@
 //! The rules about dependencies: `deny.toml` and `cargo xtask rules`.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use toml::Table;
+
+/// A workspace in a temporary folder, removed when dropped. It needs no
+/// network: its crates have path dependencies only, and those in `outside/`
+/// stand in for crates from a registry.
+struct Probe {
+    folder: PathBuf,
+    members: Vec<String>,
+    excluded: Vec<String>,
+}
+
+impl Probe {
+    fn new(name: &str) -> Probe {
+        let folder = format!("rules-{}-{name}", std::process::id());
+        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(folder);
+        fs::create_dir(&folder).expect("cannot create the probe");
+        Probe {
+            folder,
+            members: Vec::new(),
+            excluded: Vec::new(),
+        }
+    }
+
+    /// Writes a crate; `rest` is what follows the `[package]` table.
+    fn package(&self, path: &str, name: &str, rest: &str) {
+        let path = self.folder.join(path);
+        fs::create_dir_all(path.join("src")).expect("cannot create a folder");
+        let manifest = format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\
+             edition = \"2024\"\n{rest}"
+        );
+        fs::write(path.join("Cargo.toml"), manifest).expect("cannot write a manifest");
+        fs::write(path.join("src/lib.rs"), "").expect("cannot write a source");
+    }
+
+    /// A member of the workspace, `capsella-<name>` in `crates/<folder>`.
+    fn member(&mut self, folder: &str, rest: &str) {
+        let name = folder.rsplit('/').next().unwrap_or(folder);
+        let path = format!("ws/crates/{folder}");
+        self.package(&path, &format!("capsella-{name}"), rest);
+        self.members.push(format!("crates/{folder}"));
+    }
+
+    /// Runs the command on the workspace; returns its exit code and stderr.
+    fn run(&self) -> (Option<i32>, String) {
+        let manifest = self.folder.join("ws/Cargo.toml");
+        let (members, excluded) = (&self.members, &self.excluded);
+        let text = format!(
+            "[workspace]\nmembers = {members:?}\nexclude = {excluded:?}\nresolver = \"3\"\n"
+        );
+        fs::write(&manifest, text).expect("cannot write the workspace");
+        let locked = Command::new(env!("CARGO"))
+            .args(["generate-lockfile", "--offline", "--manifest-path"])
+            .arg(&manifest)
+            .output()
+            .expect("cannot run cargo");
+        let message = String::from_utf8_lossy(&locked.stderr);
+        assert!(locked.status.success(), "{message}");
+        xtask(&self.folder.join("ws"))
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
 
 /// Runs `cargo xtask rules` on a tree; returns its exit code and stderr.
 fn xtask(root: &Path) -> (Option<i32>, String) {
@@ -91,4 +157,41 @@ fn extra_arguments_are_a_usage_error() {
     let message = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{message}");
     assert!(message.contains("usage: cargo xtask rules"), "{message}");
+}
+
+/// The rules find crates by name, so a crate that they would miss is an error.
+#[test]
+fn every_crate_folder_is_checked() {
+    let mut probe = Probe::new("folders");
+    // `store` is left out of the workspace but used by path.
+    probe.package("ws/crates/store", "capsella-store", "");
+    probe.excluded.push("crates/store".to_string());
+    let store = r#"capsella-store = { path = "../store" }"#;
+    probe.member("vault", &format!("[dependencies]\n{store}\n"));
+    probe.package("ws/crates/providers/folder", "capsella-folder", "");
+    probe.package("ws/crates/sync", "syncing", "");
+    probe.members.push("crates/sync".to_string());
+
+    let (code, errors) = probe.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    let expected = "crates/providers/folder: not a member of the workspace";
+    assert!(errors.contains(expected), "{errors}");
+    let expected = "crates/sync: the crate is syncing, expected capsella-sync";
+    assert!(errors.contains(expected), "{errors}");
+    let expected = "crates/store: not a member of the workspace";
+    assert!(errors.contains(expected), "{errors}");
+    assert!(!errors.contains("vault"), "{errors}");
+}
+
+/// Such as the files that a file manager leaves behind.
+#[test]
+fn a_file_among_the_crate_folders_is_no_crate() {
+    let mut probe = Probe::new("stray-file");
+    probe.member("vault", "");
+    fs::write(probe.folder.join("ws/crates/.DS_Store"), "").expect("cannot write a file");
+
+    let (code, errors) = probe.run();
+
+    assert_eq!(code, Some(0), "{errors}");
 }
