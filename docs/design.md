@@ -1218,3 +1218,98 @@ A device that sees the vault for the first time has nothing to compare with.
 - **Later:** a separate witness service stores the number and hash of the last
   state and signs the answer. It does not see the contents. Room for its address
   and key in the access file is provided from the start.
+
+## Sharing
+
+Sharing will appear in subproject 10, but the format is designed for it from the
+first version. What is shared is not a single entry but a vault: a shared vault
+has its own keys, log, members and place in the storage.
+
+### What is built in from the start
+
+- **Several vaults.** From the first version the agent, the app and the command
+  line tell vaults apart by identifier. An owner can have a personal vault and
+  any number of shared ones. One unlock opens all the vaults of this device,
+  unless the owner has chosen otherwise.
+- **Members and roles.** They are in the access file, and the role of the author
+  is checked for every log record. The roles: owner, manager, editor, reader. In
+  the first version only one member is possible, the owner.
+- **Separate unlocking.** Each member has their own unlock methods file, their
+  own password, their own YubiKeys and sheet. Members do not learn each other's
+  secrets.
+- **Refusal by an old program.** If an access file with a valid signature
+  continues the accepted one and names a second member or an unfamiliar role,
+  the first version asks to update and works with its own copy. A file without a
+  valid signature affects nothing.
+
+### How it will work
+
+1. A new member puts a request with their keys into the storage, and both sides
+   compare the fingerprint.
+2. A manager assigns a role and writes a new access file.
+3. To share an entry, it is copied or moved into a shared vault.
+4. Excluding a member is an access change: new keys and a new snapshot. They
+   could have kept what they read, so the app offers to change the passwords
+   themselves.
+
+A server of one's own is not needed, but all members need access to one storage:
+WebDAV, S3 or a shared folder. A permission only for the app folder may not do
+for this: in OneDrive it [does not open others' files and shared
+ones](https://support.keepassium.com/kb/sync-onedrive/). The format
+specification includes rules for roles in advance: who can confirm snapshots and
+change settings, what happens to edits when a role is lowered, how a member's
+request differs from a device's request, what a member changes themselves and
+how the others accept an access change made by someone else. A dispute between
+two managers is described in subproject 10.
+
+## Recovery
+
+Recovery needs the storage or a full copy of the vault and any two of the three
+things: the password, a YubiKey, the recovery sheet. The owner sets up a YubiKey
+and a sheet if they wish. The vault itself is not in them. If it is on only one
+device, with neither storage nor a full copy, the sheet and the YubiKey will not
+bring it back. The app says so when they are added and offers to connect storage
+or save a full copy.
+
+### Recovery sheet and YubiKey
+
+- **Recovery sheet:** one PDF. It is saved, printed or both. On it are a QR code
+  and 24 words with one secret, 32 random bytes, and the storage address. What
+  will be needed for recovery is printed there too: the sign-in to the storage
+  at this address and the sheet itself together with the vault password or a
+  YubiKey. Nothing needs to be filled in on the sheet. After a move to another
+  storage the app offers to create the sheet anew. The old sheet works until the
+  next access change, at which it is not ticked by default, so the app asks to
+  destroy it. Neither the vault nor the password is on the sheet, so it need not
+  be updated after ordinary edits.
+- **YubiKey:** better two, a main one and a spare one, or one together with the
+  sheet.
+
+Keep the sheet apart from the YubiKey: together they open the vault without the
+password, only the key's PIN remains. The app warns if the sheet is saved to the
+same place where the vault is: next to it, it protects almost nothing.
+
+### Scenarios
+
+| What is lost | What is needed | How it ends |
+| --- | --- | --- |
+| One device | The password on another device | The device is removed, access is changed |
+| The device secret, the device itself is intact: the TPM was reset, data was moved to a new phone | Another device of your own or two of the three things: the password, a YubiKey, the sheet. If there is neither, the vault is lost | The local copy is opened in place together with the unsent edits, the device is connected anew |
+| All devices | The storage and two of the three things | The vault is opened on a new device, the previous ones are removed, access is changed |
+| All devices and the YubiKey | The storage, the password, the sheet | The same |
+| The password | A device that still opens with biometrics or a YubiKey; if there is none, a YubiKey and the sheet | A new password, see the section "Forgotten password" |
+| The sheet or one YubiKey | The password on your own device | A new sheet or key; the old one does not work |
+| The YubiKey PIN is forgotten or blocked | The same as for a lost YubiKey | After eight errors the key can only be reset; its logins to other sites will be gone with it |
+| All YubiKeys and the sheet, the device is intact | The password on the device | A new YubiKey or a new sheet is added; the old ones do not work. Only biometrics saves the entries with confirmation |
+| The storage | Any device | The vault is uploaded to a new storage; the attachments that are not on the device are listed |
+| All devices and any two of the three things: the password, a YubiKey, the sheet; or all devices, the storage and the full copy | Nothing will help | The vault is lost |
+
+If the app has found a copy of the vault, but there is no device secret, for
+example after data was moved to a new phone, the first thing it writes is: "This
+copy will not open here. If you still have the previous device, do not erase it:
+connect this one through it".
+
+For a loss there is one button, "I lost a device", and two screens. On the first
+the owner ticks everything that is gone: a device, a YubiKey, the sheet. On the
+second they enter the password and answer whether it could have been seen; if
+yes, they set a new one at once.
