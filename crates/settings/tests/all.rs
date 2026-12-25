@@ -416,3 +416,41 @@ fn recommended_is_allowed() {
     assert!(part("confirm-new", "tags").allows(&tags(most)));
     assert!(!part("confirm-new", "tags").allows(&tags(most + 1)));
 }
+
+/// Alternatives of different kinds take values of different kinds, so no value
+/// belongs to two of them.
+fn assert_apart(values: Values) {
+    match values {
+        Values::Either(any) => {
+            let kinds: Vec<_> = any.iter().map(std::mem::discriminant).collect();
+            for (i, kind) in kinds.iter().enumerate() {
+                assert!(!kinds[..i].contains(kind), "one kind twice: {values:?}");
+            }
+            for alternative in any {
+                assert!(!matches!(alternative, Values::Either(_)), "{values:?}");
+                assert_apart(*alternative);
+            }
+        }
+        Values::Parts(parts) => parts.iter().for_each(|(_, values)| assert_apart(*values)),
+        _ => {}
+    }
+}
+
+#[test]
+fn alternatives_never_overlap() {
+    let either = all()
+        .iter()
+        .filter(|s| matches!(s.values, Values::Either(_)));
+    let ids: Vec<_> = either.map(|setting| setting.id).collect();
+    let expected = [
+        "lock",
+        "confirm-duration",
+        "handout-limit",
+        "unlock-cost",
+        "silent-device",
+    ];
+    assert_eq!(ids, expected);
+    all()
+        .iter()
+        .for_each(|setting| assert_apart(setting.values));
+}
