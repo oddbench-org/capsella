@@ -17,6 +17,8 @@ use std::{
 
 use capsella_disk::{Disk, RealDisk};
 use common::TempDir;
+#[cfg(target_os = "linux")]
+use rustix::fs::XattrFlags;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 
 fn text<T: std::fmt::Debug>(result: io::Result<T>) -> String {
@@ -214,4 +216,33 @@ fn rights_come_from_the_place() {
         };
         check("private", folder, file, &["f", "renamed", "l"]);
     }
+}
+
+/// Gives a folder an access list. Each entry says whose it is, by a number that Linux
+/// has for that, then the rights and the user.
+#[cfg(target_os = "linux")]
+fn set_list(folder: &Path, name: &str, entries: &[(u16, u16, u32)]) {
+    let mut list = 2_u32.to_le_bytes().to_vec();
+    for (whose, rights, user) in entries {
+        list.extend([whose.to_le_bytes(), rights.to_le_bytes()].concat());
+        list.extend(user.to_le_bytes());
+    }
+    rustix::fs::setxattr(folder, name, &list, XattrFlags::empty()).unwrap();
+}
+
+/// On Linux a folder can have a list of the rights for what is new in it.
+#[cfg(target_os = "linux")]
+#[test]
+fn list_for_new_files_goes_before_the_mode() {
+    let dir = TempDir::new();
+    fs::set_permissions(dir.path(), Permissions::from_mode(0o755)).unwrap();
+    // The owner, the group and the others.
+    let entries = [(1, 7, u32::MAX), (4, 7, u32::MAX), (0x20, 0, u32::MAX)];
+    set_list(dir.path(), "system.posix_acl_default", &entries);
+    let disk = RealDisk::shared(dir.path());
+    disk.create_dir("d").unwrap();
+    disk.create("f", b"1").unwrap();
+    disk.create("d/f", b"1").unwrap();
+    let modes = ["d", "f", "d/f"].map(|name| mode(dir.path().join(name)));
+    assert_eq!(modes, ["750", "640", "640"]);
 }
