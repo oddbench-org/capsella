@@ -25,12 +25,12 @@ use std::process::{Command, ExitCode};
 use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 /// What git prints for `root`, which must be the top of a checkout: git is not
-/// left to look for one further up.
+/// left to look for one further up. Objects are read as they were committed.
 pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["--git-dir=.git", "--work-tree=."])
+        .args(["--no-replace-objects", "--git-dir=.git", "--work-tree=."])
         .args(args)
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;

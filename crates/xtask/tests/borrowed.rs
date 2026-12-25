@@ -677,3 +677,66 @@ fn pieces_and_scripts_are_compared() {
     sample.commit("capsella");
     sample.fails(&["run.sh:2: not an exact copy: L1 of the source differs at run.sh:2 "]);
 }
+
+/// No answer must never look like a good one.
+#[test]
+fn comparison_that_cannot_be_made_fails() {
+    let sample = Sample::new("cannot");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L7-L7");
+    let old = sample.read(CBOR);
+    let more = format!("{old}\n{line}\nfn other() {{}}\n");
+    sample.write(CBOR, &more);
+    sample.list(&[(
+        "crates/format/src/cbor.rs",
+        &format!("{}\n{line}", &old[..old.find('\n').unwrap()]),
+    )]);
+    sample.fails(&["cbor.rs:6: cannot be compared: no commit brings this line"]);
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    let rename = |from: &str, to: &str| {
+        fs::rename(sample.0.join(from), sample.0.join(to)).expect("cannot rename");
+    };
+    rename("clatra", "elsewhere");
+    let advice = "clone it beside this repository, or run `git fetch` there";
+    let first = "cbor.rs:1: cannot be compared with clatra: ";
+    sample.fails(&[first, "cbor.rs:6: cannot", advice]);
+    // A clone that is behind.
+    sample.write("clatra/README.md", "");
+    sample.commit("clatra");
+    sample.fails(&[first, advice]);
+    fs::remove_dir_all(sample.0.join("clatra")).expect("cannot remove");
+    rename("elsewhere", "clatra");
+
+    // The oldest commit of a cut history seems to bring everything.
+    rename("capsella", "whole");
+    let url = format!("file://{}", sample.0.join("whole").display());
+    sample.git("", &["clone", "--quiet", "--depth=1", &url, "capsella"]);
+    sample.fails(&["borrowed: the history is cut off"]);
+}
+
+/// Settings and replacements that a developer may have change nothing.
+#[test]
+fn settings_of_git_do_not_matter() {
+    let sample = Sample::new("settings");
+    sample.write("attributes", "*.rs -diff\n");
+    let attributes = sample.0.join("attributes").display().to_string();
+    for (name, value) in [
+        ("core.attributesFile", attributes.as_str()),
+        ("diff.orderFile", "/nonexistent"),
+        ("log.showRoot", "false"),
+        ("log.showSignature", "true"),
+        ("log.diffMerges", "separate"),
+        ("diff.renames", "copies"),
+        ("color.ui", "always"),
+    ] {
+        sample.git("capsella", &["config", name, value]);
+    }
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    sample.write("clatra/other.rs", "other\n");
+    let other = sample.git("clatra", &["hash-object", "-w", "other.rs"]);
+    let blob = sample.git("clatra", &["rev-parse", "HEAD:crates/core/src/cbor.rs"]);
+    sample.git("clatra", &["replace", blob.trim(), other.trim()]);
+    assert_eq!(sample.run(), (Some(0), String::new()));
+}
