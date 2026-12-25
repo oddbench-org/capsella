@@ -29,9 +29,10 @@ fn failed_flushes_are_counted() {
     // Nor is this a folder. Whoever puts it there must not make others fail.
     let pipe = Command::new("mkfifo").arg(format!("{dir}/pipe")).status();
     assert!(pipe.unwrap().success());
-    for name in ["f", "pipe"] {
+    for (root, name) in [("", "f"), ("", "pipe"), ("/pipe", "")] {
+        let disk = RealDisk::new(format!("{dir}{root}"));
         let error = disk.sync_dir(name).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::NotADirectory, "{name}");
+        assert_eq!(error.kind(), ErrorKind::NotADirectory, "{root} {name}");
     }
     // As on a network drive, macOS has no full flush here, only the other one.
     #[cfg(target_vendor = "apple")]
