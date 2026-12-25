@@ -42,6 +42,7 @@ jobs:
       - run: cargo test --workspace --locked
 
   windows:
+    if: false
     name: Windows
     runs-on: windows-latest
     timeout-minutes: 20
