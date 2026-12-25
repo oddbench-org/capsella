@@ -75,7 +75,10 @@ pub trait Disk: Send + Sync {
     /// after a look at the name and before the rename is replaced.
     fn rename_new(&self, from: &str, to: &str) -> io::Result<()>;
     fn remove_file(&self, path: &str) -> io::Result<()>;
+    /// Waits until the content of a file is safe on the drive.
     fn sync(&self, path: &str) -> io::Result<()>;
+    /// The same for the names in a directory. Windows has no such flush, so this
+    /// does nothing there but look at the path.
     fn sync_dir(&self, path: &str) -> io::Result<()>;
 
     /// How many full flushes have failed so far, through this or any other
@@ -159,7 +162,8 @@ pub(crate) fn too_large() -> io::Error {
 
 /// An error if a full flush has failed since [`Disk::failed_flushes`] was
 /// `before`. Ask after flushing what was written since then: it can be lost
-/// although that flush has succeeded.
+/// although that flush has succeeded. The drive can be another one, as that of a
+/// shared folder, so it is worth trying to write once more.
 pub fn none_failed_since(disk: &impl Disk, before: usize) -> io::Result<()> {
     if disk.failed_flushes() != before {
         return Err(io::Error::other(
