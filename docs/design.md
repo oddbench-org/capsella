@@ -78,3 +78,104 @@ are considered hostile.
 
 We do not defend against an attacker with administrator rights on an unlocked
 device, against coercion of the owner or against a compromised OS.
+
+## Structure
+
+On a computer, separate processes run: only the agent has the keys, and only
+sync has the network. On a phone, the app and the autofill module use the same
+Rust core inside their own processes.
+
+### Parts of the repository
+
+| Crate or folder | What it is responsible for |
+| --- | --- |
+| `crypto` | Encryption, signatures, key derivation, secret types. Knows nothing about passwords as a product, so that it can later become a shared core |
+| `format` | Bytes: access files, unlock methods, log, snapshots, attachments. No input or output |
+| `model` | Entries, operations, merge rules |
+| `store` | A local copy that survives failures; the memory of what the device has already seen |
+| `disk` | Writing to disk without loss on a failure; a test disk that breaks on a chosen operation |
+| `sync` | Exchange of sealed files with the storage through a common interface; the storage implementations themselves are in providers/. Does not depend on `crypto` |
+| `agent` | The process around `vault`: locking, client checks, handing out entries |
+| `cli`, `desktop` | Clients of the agent |
+| `browser-host`, `extension/` | A bridge in Rust and an extension in TypeScript |
+| `ffi`, `android/`, `apple/` | UniFFI bindings, shells in Kotlin and Swift |
+| `format-ref`, `fuzz`, `vectors/`, `tools/` | A second implementation of the format, fuzzing, test vectors, a check in Python |
+| `settings` | A single list of settings: allowed values, recommendation, explanation of the risk |
+| `vault` | Opening the vault, snapshots and cleanup, putting back missing files, access change, confirmation, recovery. A library with no process and no network, shared by the command line, the agent and the phones |
+| `platform` | YubiKey and the keystores of each OS |
+| `exchange` | Import and export. Everything that was not carried over is listed in a report. After an import it offers to delete the plaintext export file |
+
+The libraries are licensed under Apache 2.0, the applications and the extension
+under GPL-3.0. The repository is new, in the oddbench-org organization.
+
+## Keys and unlocking
+
+No way into the vault rests on a single secret. Any two of the three things are
+needed: the password, a YubiKey, the recovery sheet. On your own device the
+second thing is the device itself, so there the password, biometrics or a
+YubiKey are enough.
+
+### Algorithms
+
+There is one set for the whole format version. There is no choice of algorithm
+and no downgrade.
+
+| Purpose | Algorithm |
+| --- | --- |
+| Encryption | XChaCha20-Poly1305, a random 24-byte nonce |
+| Hash and key derivation | SHA-256, HKDF-SHA-512 |
+| Password | Argon2id: 64 MiB, 3 passes, 4 lanes; this is the minimum |
+| Signature | Ed25519 and ML-DSA-65, both are required |
+| Passing a key to a recipient | X-Wing (X25519 and ML-KEM-768) |
+| Encoding | Canonical CBOR: data has one representation in bytes |
+
+### Post-quantum protection
+
+The data of the vault is protected against a future quantum computer from the
+first version. There is no mode without this protection.
+
+| What we protect | With what |
+| --- | --- |
+| The contents of the vault and attachments | 256-bit symmetric keys: their margin is sufficient |
+| Passing keys to devices, members and unlock methods | X-Wing: both X25519 and ML-KEM-768 have to be broken |
+| Signatures of edits, snapshots and access files | Ed25519 and ML-DSA-65, both are checked |
+| YubiKey and recovery sheet | A 32-byte secret each, from which an X-Wing key pair is derived |
+
+These stay on classical algorithms for now:
+
+- The protection of the device secret in the Secure Enclave, TPM or Windows
+  Hello. This matters when a disk is stolen, not a vault from the cloud.
+  Starting with iOS and macOS 26 the Secure Enclave [can do
+  ML-KEM](https://developer.apple.com/documentation/cryptokit/secureenclave/mlkem768),
+  and there we will move to it.
+- The exchange between a computer and a YubiKey.
+- The protection of the channel to the cloud, the sign-in to it, the signatures
+  of app stores and the passkey algorithm: the site chooses it.
+
+We sign program releases twice: with a key on a YubiKey and with ML-DSA-65.
+
+ML-KEM and ML-DSA are standardized by NIST (FIPS 203 and 204). X-Wing is so far
+described by an [IETF draft, version 11 of September
+2026](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/). So the
+format specification fixes the exact variant of X-Wing with its own vectors, and
+future changes to the draft will not break the vault.
+
+### Keys
+
+- **Epoch key:** 32 random bytes. The keys of the log and of snapshots are
+  derived from it. The access file holds its check value, so a foreign key will
+  not be taken for the right one.
+- **Device key:** a key pair created on the device. It signs edits and access
+  changes and receives the epoch key.
+- **Owner key:** a key pair that signs the device list and the unlock methods.
+  The agent opens it only for the time of such an operation and erases it at
+  once. In a shared vault every member will have such a key.
+- **Factor keys:** an X-Wing key pair and a signing key are derived from the
+  secret of a YubiKey used for unlocking and from the secret of a sheet. Only
+  the public halves go into the access file. So new unlock methods can be
+  created without plugging in all YubiKeys.
+- **Device secret:** 32 bytes protected by the Secure Enclave, TPM or Android
+  Keystore. It seals the device key on disk and does not get into backups. On
+  Linux the TPM is often not available to an ordinary program; then the secret
+  is in the desktop keystore. If there is no keystore either, the secret is in
+  an owner-only file, and the app warns about it.
