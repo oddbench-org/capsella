@@ -211,15 +211,23 @@ fn flush_drive(file: &File) -> io::Result<()> {
     }
 }
 
-/// `Unsupported` on exFAT and FAT32, among others.
-#[cfg(target_vendor = "apple")]
+/// `Unsupported` on exFAT and FAT32 on macOS, and on some network drives.
+#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
 fn rename_exclusively(from: &Path, to: &Path) -> io::Result<()> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
+    use rustix::{
+        fs::{CWD, RenameFlags, renameat_with},
+        io::Errno,
+    };
+    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(|e| match e {
+        // Linux says this for a file system that has no such rename, and for a
+        // real mistake too: then the other rename says it again.
+        Errno::INVAL => ErrorKind::Unsupported.into(),
+        e => e.into(),
+    })
 }
 
 /// The standard library has none.
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
 fn rename_exclusively(_: &Path, _: &Path) -> io::Result<()> {
     Err(ErrorKind::Unsupported.into())
 }
@@ -382,8 +390,8 @@ mod tests {
         );
     }
 
-    /// The fallback is not what macOS uses: there nothing can come in between.
-    #[cfg(target_vendor = "apple")]
+    /// Not the fallback: nothing can come in between.
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn exclusive_rename_replaces_nothing() {
         let dir = TempDir::new();
@@ -395,6 +403,9 @@ mod tests {
         assert_eq!(fs::read(&taken).unwrap(), b"taken");
         rename_exclusively(&new, &free).unwrap();
         assert_eq!(fs::read(&free).unwrap(), b"new");
+        // Linux gives the same answer for a file system without such a rename.
+        let into_itself = rename_exclusively(dir.path(), &dir.path().join("d"));
+        assert_eq!(kind(into_itself), ErrorKind::Unsupported);
     }
 
     /// The file grows while it is read, perhaps without end.
