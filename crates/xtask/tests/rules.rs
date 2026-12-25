@@ -519,3 +519,49 @@ fn less_obvious_network_crates_are_known() {
         assert!(errors.contains(&expected), "{name}: {errors}");
     }
 }
+
+/// The `testing` features of the members are for tests, so no release has them.
+#[test]
+fn testing_is_not_released() {
+    let feature = "[features]\ntesting = []\n";
+    let disk = r#"path = "../disk""#;
+    let asks = format!(r#"capsella-disk = {{ {disk}, features = ["testing"] }}"#);
+    let plain = format!("capsella-disk = {{ {disk} }}");
+    let mut probe = Probe::new("testing");
+    probe.member("disk", feature);
+    probe.member("sync", &format!("[dependencies]\n{asks}\n"));
+    probe.member("store", &format!("[build-dependencies]\n{asks}\n"));
+    let own = "[features]\ndefault = [\"testing\"]\ntesting = []\n";
+    probe.member("model", own);
+    let renamed = format!(r#"disk = {{ package = "capsella-disk", {disk}, optional = true }}"#);
+    let weak = "[features]\nfast = [\"disk?/testing\"]";
+    probe.member("format", &format!("[dependencies]\n{renamed}\n{weak}\n"));
+    let forward = "[features]\ndefault = [\"capsella-disk/testing\"]";
+    probe.member("vault", &format!("[dependencies]\n{plain}\n{forward}\n"));
+
+    let (code, errors) = probe.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for expected in [
+        "capsella-sync -> capsella-disk: a dependency turns on `testing`",
+        "capsella-store -> capsella-disk: a dependency turns on `testing`",
+        "capsella-model: feature `default` turns on `capsella-model/testing`",
+        "capsella-format: feature `fast` turns on `capsella-disk/testing`",
+        "capsella-vault: feature `default` turns on `capsella-disk/testing`",
+    ] {
+        assert!(errors.contains(expected), "{expected}: {errors}");
+    }
+
+    // Tests may ask for it, `testing` may pass it on, and the feature of
+    // another crate is not ours.
+    let mut probe = Probe::new("testing-in-tests");
+    probe.package("outside/other", "other", feature);
+    probe.member("disk", feature);
+    let other = r#"other = { path = "../../../outside/other", features = ["testing"] }"#;
+    let forward = "[features]\ntesting = [\"capsella-disk/testing\"]\n\
+                   extra = [\"other/testing\"]";
+    let manifest = format!("[dependencies]\n{plain}\n{other}\n{forward}\n");
+    probe.member("vault", &format!("{manifest}[dev-dependencies]\n{asks}\n"));
+    let (code, errors) = probe.run();
+    assert_eq!(code, Some(0), "{errors}");
+}
