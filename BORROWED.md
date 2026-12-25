@@ -21,6 +21,57 @@ Each item names a file here and repeats every provenance line in it.
   file alone. The line above a copy says Apache-2.0, and this one follows it:
   `// The source says GPL-3.0-only; its owner allowed Apache-2.0, see BORROWED.md.`
 
+## Sources
+
+The tests of each source at one commit. They ran on 25 December 2026 with Rust
+1.100 on macOS 27 (arm64), in fresh clones. The authors have switched off the
+ignored ones, most because they take minutes or only measure time. Where no
+number stands, nothing runs by itself.
+
+### `oddbench-org/clatra` at `8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1`
+
+The BIP-39 words in `crates/core` and `crates/format-ref` are under MIT.
+Commands: `cargo test --workspace --locked --no-fail-fast` and, with Python
+3.15, `tools/check-vectors/test_check.py`.
+
+| Folder | License | Passed | Failed | Ignored |
+| --- | --- | ---: | ---: | ---: |
+| `crates/cli` | GPL-3.0-only | 95 | 0 | 1 |
+| `crates/core` | Apache-2.0 | 346 | 0 | 3 |
+| `crates/format-ref` | Apache-2.0 | 163 | 0 | 0 |
+| `crates/manifest-sim` | GPL-3.0-only | 14 | 0 | 4 |
+| `crates/storage` | Apache-2.0 | 131 | 0 | 0 |
+| `crates/vfs` | Apache-2.0 | 385 | 0 | 2 |
+| `crates/xtask` | GPL-3.0-only | 7 | 0 | 0 |
+| `deny.toml` | GPL-3.0-only | - | - | - |
+| `tools/check-vectors` | GPL-3.0-only | 5 | 0 | 0 |
+| `vectors` | GPL-3.0-only | - | - | - |
+
+### `oddbench-org/hikae` at `cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec`
+
+The text of the `NOTICE` file there comes into this repository together with the
+first code. Commands: `cargo test --locked --no-fail-fast -p hikae-wire -p
+hikae-crypto -p hikae-model -p hikae-sim` and the same without packages for
+`--manifest-path fuzz/Cargo.toml`.
+
+| Folder | License | Passed | Failed | Ignored |
+| --- | --- | ---: | ---: | ---: |
+| `crates/crypto` | Apache-2.0 | 86 | 0 | 0 |
+| `crates/model` | Apache-2.0 | 62 | 0 | 0 |
+| `crates/sim` | Apache-2.0 | 418 | 0 | 15 |
+| `crates/wire` | Apache-2.0 | 36 | 0 | 0 |
+| `fuzz` | Apache-2.0 | 19 | 0 | 0 |
+| `proto` | Apache-2.0 | - | - | - |
+
+### `oddbench-org/kamori` at `fd8025bb56bbc4af84b1ef086f82b324627f99918397ee1e05913697b262d918`
+
+Command: `cargo test --locked --no-fail-fast -p kamori-crypto --features
+vectors`.
+
+| Folder | License | Passed | Failed | Ignored |
+| --- | --- | ---: | ---: | ---: |
+| `packages/kamori-crypto` | Apache-2.0 | 1064 | 0 | 0 |
+
 ## Decisions
 
 Each item is a decision about one source, made from its code: `take` means an
