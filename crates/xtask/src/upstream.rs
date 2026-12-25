@@ -1,9 +1,24 @@
 //! What changed in the sources since the commits recorded in `BORROWED.md`, in
-//! the files whose code is copied here or which `Decisions` says to take.
+//! the files whose code is copied here or which `Decisions` says to take, and has
+//! no item under `Upstream changes` yet.
 //!
 //! The report is Markdown on standard output, and nothing there means that
-//! nothing changed. A source is read from its clone beside this repository, up
-//! to its main branch.
+//! nothing is left to decide. A source is read from its clone beside this
+//! repository, up to its main branch. The whole of a file counts, not only the
+//! recorded lines.
+//!
+//! Known limits:
+//! - nothing is fetched: a clone shows what it had at the last fetch, so the
+//!   commit looked up to is named on standard error;
+//! - a file that moves is listed as gone, and what happens under its new name is
+//!   not seen until `BORROWED.md` records that name;
+//! - new files of a source, its `NOTICE` and what stands under `Lists` in
+//!   `BORROWED.md` are not followed;
+//! - after a source renames its default branch, `git fetch` can leave
+//!   `origin/HEAD` on the old one, and what is new is missed until
+//!   `git remote set-head origin --auto`;
+//! - a merge can be listed beside the commits that it brings;
+//! - a commit subject that is not UTF-8 stops the command.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
