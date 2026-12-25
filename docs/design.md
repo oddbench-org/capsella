@@ -897,3 +897,95 @@ subproject 9.
   have downloaded them earlier and will be able to download them later if it
   still has the storage sign-in. It will not get the keys of new attachments.
 - **Format limit:** 1 GiB per file.
+
+## Sync
+
+The storage only accepts and returns sealed files. Each device keeps a full
+local copy and works without a network.
+
+### Exchange
+
+- The sync process works with any storage through one interface, see the section
+  "Storage interface".
+- First the access files are downloaded, then its own edit goes out. Edits of
+  other devices are requested as soon as the vault is opened or the app is
+  returned to, and after that as the storage allows.
+- **How the app learns of the edits of other devices.** It asks WebDAV, SFTP, S3
+  and B2 itself, once a minute by default. Dropbox reports a change almost at
+  once: the app keeps a [pending
+  request](https://docs.dropboxapi.com/dropbox-api/docs/detecting-changes) open.
+  If that fails, the timer works. In a folder on a computer the OS reports a
+  change, but on a network drive [there may be no
+  messages](https://docs.rs/notify/latest/), so in any folder the timer always
+  works.
+- **The interval** is changed in the settings. It applies only to the timer:
+  where the storage reports by itself, the waiting goes on while the app is
+  open. The app does not offer to check more often than the storage allows.
+  "Manually" turns off both the timer and the waiting. What remains is the check
+  on opening the vault, the "Check now" button, the check before one's own edit
+  and the connection screen.
+- A file counts as sent when it has been read back or the hash reported by the
+  storage has been compared. For a folder the app writes "written to the
+  folder", not "sent": from there the cloud client carries the file.
+- A file that has not arrived yet or has not arrived whole is considered not
+  arrived. The device waits for it and works with its own copy. The author of
+  such a file uploads it again.
+- Identical names and folders, which happen in Google Drive, are merged.
+- The local copy is separated from the synced folder. A cloud client cannot
+  spoil the only instance.
+- Only the agent deletes files, through a list for deletion, and only what has
+  entered a checked snapshot. Exceptions: previous unlock methods, join
+  requests, markers of an access change, its own partly downloaded files, and
+  attachments whose record is finally purged on all devices. Previous unlock
+  methods are removed by any device that has accepted the new access file.
+- At every exchange a device checks that the storage has everything needed for
+  recovery: access files, the unlock methods in force, the snapshot on which the
+  log rests, the records after it and the attachments that are on this device.
+  What is missing or has a different size, it puts back from its copy and writes
+  about this into the vault check. While it sees a newer access file that it has
+  not yet accepted and has not rejected, it puts nothing back. Once a week it
+  reads these files, except attachments, again as a whole and compares the hash.
+  For this the local copy keeps them byte for byte.
+- At a move to another storage the new address is written into the log of the
+  old one. The other devices see it and offer to switch. Otherwise one vault
+  would live in two places.
+
+### When a lock is needed
+
+Ordinary edits go without a lock file. Each device writes only into its own log
+and only new files, so nothing can overwrite another device's data. A lock would
+do harm here: without a network it cannot be checked, and after a failure it
+would be left hanging.
+
+A lock is needed in two cases:
+
+- **Access change.** If access is changed on two devices at once, two variants
+  result, and they can be reconciled only with a YubiKey or the sheet. So a
+  device, when it has collected from the owner everything needed and is ready to
+  send, puts its signed marker into `lock/` and lists this folder. If there is a
+  fresh marker of another device there, it removes its own and shows which
+  device is changing access. If there is none, it downloads the access files
+  once more, performs the change and removes the marker. It does the same when
+  it adds a device, a YubiKey or a sheet and when it repeats a change after a
+  failure.
+- **Local copy.** Only one program writes into it at a time. A file lock by
+  means of the OS sees to this. If a program has crashed, the OS releases the
+  lock itself. The lock is held only for the time of one write: iOS terminates
+  an app that fell asleep holding it.
+
+Rules for the marker:
+
+1. It prevents an accidental coincidence but does not protect against an attack.
+   Security rests on the rules of accepting an access file, even if the storage
+   hid the marker or returned an old one.
+2. A marker that a waiting device has seen for longer than 10 minutes by its own
+   clock is considered abandoned. If the sending takes longer than 5 minutes,
+   the device puts a new marker and removes the previous one. One can continue
+   earlier too. The app will warn about the risk.
+3. If two markers appeared at the same time, both devices step back, and the
+   owner repeats the attempt.
+4. A conditional write "create only if there is no file" is not required: not
+   all storage supports it. For example, Backblaze B2 [answers it with an
+   error](https://github.com/ClickHouse/ClickHouse/issues/127483).
+5. In a cloud client's folder a marker arrives with a delay and does not save
+   from a simultaneous change. The app says so before an access change.
