@@ -125,6 +125,21 @@ fn open_itself(full: &Path, options: &mut OpenOptions) -> io::Result<File> {
     options.open(full)
 }
 
+/// Opens a folder and nothing else; a pipe does not block. Whoever puts one there
+/// must not make a flush fail: that counts against everything that is stored at
+/// the moment.
+#[cfg(unix)]
+fn open_folder(full: &Path, may_be_link: bool) -> io::Result<File> {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut flags = OFlags::DIRECTORY;
+    flags.set(OFlags::NOFOLLOW, !may_be_link);
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits().cast_signed())
+        .open(full)
+}
+
 /// A locked file. Closing it is not enough: a program that is just being started
 /// has a copy of it for a moment, and the lock would last as long.
 struct Locked(File);
@@ -285,23 +300,17 @@ impl Disk for RealDisk {
         FLUSHES.flush(&self.writer(path)?)
     }
 
+    #[cfg(unix)]
     fn sync_dir(&self, path: &str) -> io::Result<()> {
-        let full = self.resolve(path)?;
-        // Windows cannot flush a directory, see `rename`.
-        if cfg!(unix) {
-            let folder = match path {
-                // It may be a link.
-                "" => File::open(full)?,
-                _ => open_itself(&full, OpenOptions::new().read(true))?,
-            };
-            // Whoever puts something else there must not make a flush fail: that
-            // counts against everything that is stored at the moment.
-            if !folder.metadata()?.is_dir() {
-                return Err(ErrorKind::NotADirectory.into());
-            }
-            FLUSHES.flush(&folder)?;
-        }
-        Ok(())
+        // The root may be a link.
+        let folder = open_folder(&self.resolve(path)?, path.is_empty())?;
+        FLUSHES.flush(&folder)
+    }
+
+    /// Windows cannot flush a directory, see `rename`.
+    #[cfg(not(unix))]
+    fn sync_dir(&self, path: &str) -> io::Result<()> {
+        self.resolve(path).map(drop)
     }
 
     fn failed_flushes(&self) -> usize {
@@ -422,7 +431,10 @@ mod tests {
         let read = open_file(&pipe, OpenOptions::new().read(true));
         assert_eq!(kind(read), ErrorKind::InvalidInput);
         // The same for a folder that is flushed.
-        open_itself(&link, OpenOptions::new().read(true)).unwrap_err();
+        let folder = dir.path().join("folder");
+        std::os::unix::fs::symlink(dir.path(), &folder).unwrap();
+        open_folder(&folder, false).unwrap_err();
+        open_folder(&folder, true).unwrap();
     }
 
     /// A program that is just being started has a copy of every open file, and with
