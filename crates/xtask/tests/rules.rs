@@ -13,6 +13,8 @@ struct Probe {
     folder: PathBuf,
     members: Vec<String>,
     excluded: Vec<String>,
+    /// The cargo home to use instead of the usual one.
+    home: Option<PathBuf>,
 }
 
 impl Probe {
@@ -24,6 +26,7 @@ impl Probe {
             folder,
             members: Vec::new(),
             excluded: Vec::new(),
+            home: None,
         }
     }
 
@@ -47,6 +50,24 @@ impl Probe {
         self.members.push(format!("crates/{folder}"));
     }
 
+    /// Puts a stand-in for crates.io, with this one crate, inside the
+    /// workspace, where `cargo vendor` would.
+    fn vendor(&mut self, name: &str) {
+        let path = format!("ws/vendor/{name}");
+        self.package(&path, name, "");
+        let checksum = self.folder.join(path).join(".cargo-checksum.json");
+        fs::write(checksum, r#"{"files":{},"package":""}"#).expect("cannot write a checksum");
+        let home = self.folder.join("home");
+        fs::create_dir(&home).expect("cannot create a cargo home");
+        let vendor = self.folder.join("ws/vendor");
+        let config = format!(
+            "[source.crates-io]\nreplace-with = \"vendor\"\n\
+             [source.vendor]\ndirectory = {vendor:?}\n"
+        );
+        fs::write(home.join("config.toml"), config).expect("cannot write a config");
+        self.home = Some(home);
+    }
+
     /// Runs the command on the workspace; returns its exit code and stderr.
     fn run(&self) -> (Option<i32>, String) {
         let manifest = self.folder.join("ws/Cargo.toml");
@@ -55,14 +76,16 @@ impl Probe {
             "[workspace]\nmembers = {members:?}\nexclude = {excluded:?}\nresolver = \"3\"\n"
         );
         fs::write(&manifest, text).expect("cannot write the workspace");
+        let home = self.home.as_ref().map(|home| ("CARGO_HOME", home));
         let locked = Command::new(env!("CARGO"))
             .args(["generate-lockfile", "--offline", "--manifest-path"])
             .arg(&manifest)
+            .envs(home)
             .output()
             .expect("cannot run cargo");
         let message = String::from_utf8_lossy(&locked.stderr);
         assert!(locked.status.success(), "{message}");
-        xtask(&self.folder.join("ws"))
+        xtask(&self.folder.join("ws"), home)
     }
 }
 
@@ -73,10 +96,11 @@ impl Drop for Probe {
 }
 
 /// Runs `cargo xtask rules` on a tree; returns its exit code and stderr.
-fn xtask(root: &Path) -> (Option<i32>, String) {
+fn xtask(root: &Path, home: Option<(&str, &PathBuf)>) -> (Option<i32>, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_capsella-xtask"))
         .arg("rules")
         .arg(root)
+        .envs(home)
         .output()
         .expect("cannot run xtask");
     let errors = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -141,7 +165,7 @@ fn rules_pass_in_this_repository() {
 
 #[test]
 fn unreadable_metadata_is_an_error() {
-    let (code, errors) = xtask(Path::new("/nonexistent"));
+    let (code, errors) = xtask(Path::new("/nonexistent"), None);
 
     assert_eq!(code, Some(1), "{errors}");
     assert!(errors.contains("rules: cargo metadata failed"), "{errors}");
@@ -413,4 +437,56 @@ fn nested_folders_hold_providers_too() {
     ] {
         assert!(errors.contains(expected), "{expected}: {errors}");
     }
+}
+
+/// Rules that go by folder would miss a crate in a place of its own.
+#[test]
+fn crates_outside_the_crate_folders_are_reported() {
+    let mut probe = Probe::new("misplaced");
+    // Members outside `crates/`, and one too deep.
+    for (path, name) in [
+        ("libs/vault", "vault-core"),
+        ("providers/dropbox", "capsella-dropbox"),
+        ("crates/providers/cloud/drive", "capsella-drive"),
+    ] {
+        probe.package(&format!("ws/{path}"), name, "");
+        probe.members.push(path.to_string());
+    }
+    // Left out of the workspace and reached by path only.
+    probe.package("ws/crates/providers/cloud/box", "capsella-box", "");
+    probe.excluded.push("crates/providers".to_string());
+    let hidden = r#"capsella-box = { path = "../providers/cloud/box" }"#;
+    probe.package("ws/libs/tools", "tools", "");
+    probe.excluded.push("libs/tools".to_string());
+    // A member may even lie outside the workspace folder.
+    let back = "workspace = \"../../ws\"\n";
+    probe.package("outside/stray", "capsella-stray", back);
+    probe.members.push("../outside/stray".to_string());
+    let tools = r#"tools = { path = "../../libs/tools" }"#;
+    probe.member("cli", &format!("[dependencies]\n{hidden}\n{tools}\n"));
+
+    let (code, errors) = probe.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for (name, path) in [
+        ("vault-core", "libs/vault"),
+        ("capsella-dropbox", "providers/dropbox"),
+        ("capsella-drive", "crates/providers/cloud/drive"),
+        ("capsella-box", "crates/providers/cloud/box"),
+        ("tools", "libs/tools"),
+    ] {
+        let expected = format!("{name}: in `{path}`, not in crates/<folder>");
+        assert!(errors.contains(&expected), "{name}: {errors}");
+    }
+    let stray = errors.lines().find(|line| line.contains("capsella-stray:"));
+    let stray = stray.unwrap_or_else(|| panic!("no stray: {errors}"));
+    assert!(stray.contains("outside/stray`, not in crates/"), "{errors}");
+    assert!(!errors.contains("capsella-cli"), "{errors}");
+
+    // Crates of a registry are not ours, even when they are unpacked here.
+    let mut probe = Probe::new("vendored");
+    probe.vendor("serde");
+    probe.member("cli", "[dependencies]\nserde = \"0.1.0\"\n");
+    let (code, errors) = probe.run();
+    assert_eq!(code, Some(0), "{errors}");
 }
