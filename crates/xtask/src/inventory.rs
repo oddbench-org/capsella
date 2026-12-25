@@ -1,0 +1,139 @@
+//! Reads `BORROWED.md`: the sources, and what was decided about each file.
+
+fn unclear(line: &str) -> String {
+    format!("BORROWED.md: unclear: {line}")
+}
+
+/// The text between `## <title>` and the next heading of that level.
+pub fn section<'a>(inventory: &'a str, title: &str) -> Result<&'a str, String> {
+    let heading = format!("\n## {title}\n");
+    let (_, rest) = inventory
+        .split_once(&heading)
+        .ok_or_else(|| format!("BORROWED.md has no section `{title}`"))?;
+    Ok(rest.split("\n## ").next().unwrap_or(rest))
+}
+
+pub fn is_hash(text: &str, len: usize) -> bool {
+    text.len() == len && text.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+}
+
+/// Some lines of a file at a commit, written as in a provenance line:
+/// `<repository> <path>#L<first>-L<last> at <commit>, <license>`.
+#[derive(Debug)]
+pub struct Source<'a> {
+    pub repository: &'a str,
+    pub path: &'a str,
+    pub first: usize,
+    pub last: usize,
+    pub commit: &'a str,
+    pub license: &'a str,
+}
+
+impl Source<'_> {
+    pub fn parse(text: &str) -> Option<Source<'_>> {
+        let (rest, license) = text.split_once(", ")?;
+        let (rest, commit) = rest.split_once(" at ")?;
+        let (file, lines) = rest.split_once("#L")?;
+        let (repository, path) = file.split_once(' ')?;
+        let (first, last) = lines.split_once("-L")?;
+        Some(Source {
+            repository,
+            path,
+            first: first.parse().ok()?,
+            last: last.parse().ok()?,
+            commit,
+            license,
+        })
+    }
+}
+
+/// What was decided about one source. The reason stands indented below:
+/// ``- <decision>, for `<part of Capsella>`: `<source>` ``.
+#[derive(Debug)]
+pub struct Item<'a> {
+    pub topic: &'a str,
+    pub decision: &'a str,
+    pub goes_to: &'a str,
+    pub source: Source<'a>,
+    pub reason: String,
+}
+
+impl Item<'_> {
+    fn parse<'a>(topic: &'a str, line: &'a str) -> Option<Item<'a>> {
+        let (decision, rest) = line.strip_prefix("- ")?.split_once(", for `")?;
+        let (goes_to, source) = rest.split_once("`: `")?;
+        Some(Item {
+            topic,
+            decision,
+            goes_to,
+            source: Source::parse(source.strip_suffix('`')?)?,
+            reason: String::new(),
+        })
+    }
+}
+
+/// Every item under `Decisions`. Below its first heading, a line that is neither a
+/// heading nor an item nor a reason is an error.
+pub fn decisions(inventory: &str) -> Result<Vec<Item<'_>>, String> {
+    let mut topic = "";
+    let mut items: Vec<Item> = Vec::new();
+    for line in section(inventory, "Decisions")?.lines() {
+        if let Some(title) = line.strip_prefix("### ") {
+            topic = title;
+        } else if line.starts_with("- ") {
+            items.push(Item::parse(topic, line).ok_or_else(|| unclear(line))?);
+        } else if let Some(reason) = line.strip_prefix("  ") {
+            let item = items.last_mut().ok_or_else(|| unclear(line))?;
+            item.reason.push_str(reason);
+        } else if !line.is_empty() && !topic.is_empty() {
+            return Err(unclear(line));
+        }
+    }
+    Ok(items)
+}
+
+/// A folder or a file of a source: a row of a table in `Sources`, below the
+/// heading that names the repository and the commit.
+pub struct Folder<'a> {
+    repository: &'a str,
+    commit: &'a str,
+    path: &'a str,
+    pub license: &'a str,
+    /// How many tests passed and failed, if anything there runs by itself.
+    pub tests: Option<(u32, u32)>,
+}
+
+impl Folder<'_> {
+    pub fn holds(&self, source: &Source) -> bool {
+        let rest = source.path.strip_prefix(self.path);
+        (self.repository, self.commit) == (source.repository, source.commit)
+            && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
+}
+
+pub fn folders(inventory: &str) -> Result<Vec<Folder<'_>>, String> {
+    let mut source = ("", "");
+    let mut folders = Vec::new();
+    for line in section(inventory, "Sources")?.lines() {
+        if let Some(title) = line.strip_prefix("### ") {
+            source = title
+                .trim_matches('`')
+                .split_once("` at `")
+                .ok_or_else(|| unclear(line))?;
+        } else if line.starts_with("| `") {
+            let cells = line.trim_matches('|').split('|');
+            let cells: Vec<&str> = cells.map(|cell| cell.trim().trim_matches('`')).collect();
+            let [path, license, passed, failed, _ignored] = cells[..] else {
+                return Err(unclear(line));
+            };
+            folders.push(Folder {
+                repository: source.0,
+                commit: source.1,
+                path,
+                license,
+                tests: passed.parse().ok().zip(failed.parse().ok()),
+            });
+        }
+    }
+    Ok(folders)
+}
