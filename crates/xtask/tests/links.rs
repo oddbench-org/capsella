@@ -327,9 +327,11 @@ fn anchor_is_built_from_the_rendered_heading() {
 
 #[test]
 fn anchor_keeps_combining_accents() {
-    // U+FE0F, which picks the emoji look of a sign, is kept like an accent.
-    let text = "# e\u{301}\n# \u{2764}\u{fe0f} Sponsors\n\n\
-                [a](#e%CC%81) [b](#\u{fe0f}-sponsors)\n";
+    // U+FE0F, which picks the emoji look of a sign, and U+200D, which joins two
+    // signs, are kept like accents.
+    let text = "# e\u{301}\n# \u{2764}\u{fe0f} Sponsors\n\
+                # \u{1f468}\u{200d}\u{1f4bb} Code\n\n\
+                [a](#e%CC%81) [b](#\u{fe0f}-sponsors) [c](#\u{200d}-code)\n";
     let tree = Tree::new("accent", &[("a.md", text)]);
     assert_eq!(tree.run(), (Some(0), String::new()));
 }

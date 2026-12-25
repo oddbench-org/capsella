@@ -7,8 +7,8 @@
 //! - HTML links (`href`, `src`) and whatever is inside a comment are not
 //!   checked, and HTML headings and anchors (`<h1>`, `<a name>`,
 //!   `id`) are not found;
-//! - anchors may differ from GitHub's for `²` and for marks
-//!   outside U+0300..U+036F other than U+FE0F;
+//! - anchors may differ from GitHub's for `²`, and for marks and invisible
+//!   characters other than U+0300..U+036F, U+200D and U+FE0F;
 //! - some live links are reported: with a query (`i.png?raw=true`), `tel:`,
 //!   `ftp:`, `//host`, to a first heading after a byte order mark, and two
 //!   brackets in a row in plain text (`x[i][j]`);
@@ -69,9 +69,11 @@ fn decode(text: &str) -> String {
 
 /// Adds the anchor GitHub gives to a heading that reads as `heading`.
 fn add_anchor(anchors: &mut Vec<String>, heading: &str) {
-    // Combining accents belong to their letters. GitHub keeps U+FE0F as well.
+    // Combining accents belong to their letters. GitHub keeps U+200D and U+FE0F too.
     let kept = |c: &char| {
-        c.is_alphanumeric() || " -_".contains(*c) || matches!(c, '\u{300}'..='\u{36f}' | '\u{fe0f}')
+        c.is_alphanumeric()
+            || " -_".contains(*c)
+            || matches!(c, '\u{300}'..='\u{36f}' | '\u{200d}' | '\u{fe0f}')
     };
     let lower = heading.to_lowercase();
     let base = lower.chars().filter(kept).collect::<String>();
