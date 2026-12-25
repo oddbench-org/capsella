@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 /// The borrowed lines of a sample. The rest of their file is in `source_text`.
 const CODE: &str = "pub fn uint(value: u64) -> [u8; 8] {\n    value.to_be_bytes()\n}\n";
@@ -55,6 +55,10 @@ impl Sample {
         let path = self.0.join(file);
         fs::create_dir_all(path.parent().expect("no parent")).expect("cannot create a folder");
         fs::write(path, text).expect("cannot write a file");
+    }
+
+    fn remove(&self, file: &str) {
+        fs::remove_file(self.0.join(file)).expect("cannot remove a file");
     }
 
     fn read(&self, file: &str) -> String {
@@ -117,13 +121,17 @@ impl Sample {
         self.write("capsella/BORROWED.md", &text);
     }
 
-    /// Runs the command; returns its exit code and stderr.
-    fn run(&self) -> (Option<i32>, String) {
-        let output = command(env!("CARGO_BIN_EXE_capsella-xtask"))
+    fn output(&self) -> Output {
+        command(env!("CARGO_BIN_EXE_capsella-xtask"))
             .arg("borrowed")
             .arg(self.0.join("capsella"))
             .output()
-            .expect("cannot run xtask");
+            .expect("cannot run xtask")
+    }
+
+    /// Runs the command; returns its exit code and stderr.
+    fn run(&self) -> (Option<i32>, String) {
+        let output = self.output();
         let errors = String::from_utf8_lossy(&output.stderr).into_owned();
         (output.status.code(), errors)
     }
@@ -418,4 +426,412 @@ fn license_follows_the_folder() {
     sample.commit("clatra");
     sample.list(&[("crates/format/src/cbor.rs", &line)]);
     sample.fails(&["format/src/cbor.rs:1: the license of the source is not in `Sources`"]);
+}
+
+/// Later commits may change the code, move it and split it, as long as the
+/// line goes along. The first one may not differ in a single byte.
+#[test]
+fn copy_is_compared_at_its_commit() {
+    let sample = Sample::new("compared");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let (file, new) = ("crates/format/src/cbor.rs", "crates/format/src/cbor/new.rs");
+    let text = sample.read(CBOR);
+    sample.write(CBOR, &text.replace("to_be_bytes", "to_le_bytes"));
+    sample.commit("capsella");
+    sample.write(CBOR, &format!("mod new;\n\n{line}\npub fn one() {{}}\n"));
+    sample.write(
+        &format!("capsella/{new}"),
+        &format!("{line}\nfn two() {{}}\n"),
+    );
+    sample.list(&[(file, &line), (new, &line)]);
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    // Two files, but one line, and only the first copy under it was compared.
+    let output = String::from_utf8_lossy(&sample.output().stdout).into_owned();
+    let expected = "provenance lines: 1, each compared in the commit that brought it";
+    assert_eq!(output, format!("borrowed: {expected}\n"));
+
+    let whole = sample.line("clatra crates/core/src/cbor.rs#L1-L7");
+    let changed = source_text().replace("Numbers", "Numbers ");
+    sample.write(&format!("capsella/{new}"), &format!("{whole}\n{changed}"));
+    sample.list(&[(file, &line), (new, &whole)]);
+    sample.commit("capsella");
+    let commit = sample.git("capsella", &["rev-parse", "HEAD"]);
+    let wrong = format!(
+        "{new}:1: not an exact copy: L1 of the source differs at {new}:1 in commit {}: \
+         rewrite that commit, because a later repair does not count",
+        commit.trim()
+    );
+    sample.fails(&[&wrong]);
+
+    // What came as another text stays another text.
+    sample.write(
+        &format!("capsella/{new}"),
+        &format!("{whole}\n{}", source_text()),
+    );
+    sample.commit("capsella");
+    sample.fails(&[&wrong]);
+}
+
+/// White space counts, and so does the second file of a commit.
+#[test]
+fn every_byte_of_every_copy_is_compared() {
+    let sample = Sample::new("every-byte");
+    let of = |lines: &str| sample.line(&format!("clatra crates/core/src/cbor.rs{lines}"));
+    let mut copies = vec![("crates/format/src/cbor.rs", of("#L3-L5"))];
+    let mut expected = Vec::new();
+    let start = "//! Numbers.\n\npub fn uint(value: u64) -> [u8; 8] {\n".to_string();
+    for (file, lines, text, differs) in [
+        ("indent.rs", "#L3-L4", CODE.replace("    ", "\t"), "L4"),
+        ("end.rs", "#L7-L7", "fn other() {}".to_string(), "L7"),
+        ("blank.rs", "#L5-L7", "}\nfn other() {}\n".to_string(), "L6"),
+        ("one.rs", "#L1-L3", start.clone(), ""),
+        ("two.rs", "#L1-L3", start.replace("u64", "u32"), "L3"),
+    ] {
+        let line = of(lines);
+        sample.write(&format!("capsella/{file}"), &format!("{line}\n{text}"));
+        copies.push((file, line));
+        if !differs.is_empty() {
+            expected.push(format!(
+                "exact copy: {differs} of the source differs at {file}:1 "
+            ));
+        }
+    }
+    let copies: Vec<_> = copies
+        .iter()
+        .map(|(file, line)| (*file, line.as_str()))
+        .collect();
+    sample.list(&copies);
+    sample.commit("capsella");
+    let expected: Vec<_> = expected.iter().map(String::as_str).collect();
+    sample.fails(&expected);
+}
+
+/// A file may be moved in the commit that brings a copy into it, and one with a
+/// provenance line may go away.
+#[test]
+fn moved_and_deleted_files_are_no_obstacle() {
+    let sample = Sample::new("moved");
+    let first = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L7-L7");
+    let new = "crates/format/tests/new.rs";
+    let own: String = (0..40)
+        .map(|n| format!("const N{n}: u8 = {n};\n"))
+        .collect();
+    sample.write("capsella/crates/format/tests/old.rs", &own);
+    sample.commit("capsella");
+    sample.remove("capsella/crates/format/tests/old.rs");
+    let text = format!("{own}\n{line}\nfn other() {{}}\n");
+    sample.write(&format!("capsella/{new}"), &text);
+    sample.list(&[("crates/format/src/cbor.rs", &first), (new, &line)]);
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    sample.remove(CBOR);
+    sample.list(&[(new, &line)]);
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+}
+
+/// More lines than the ones that are named would come in unseen.
+#[test]
+fn copy_ends_where_its_line_says() {
+    let sample = Sample::new("goes-on");
+    let first = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let file = "crates/format/tests/more.rs";
+    for (lines, last) in [("#L1-L4", "L4"), ("#L1-L5", "L5")] {
+        let line = sample.line(&format!("clatra crates/core/src/cbor.rs{lines}"));
+        sample.write(
+            &format!("capsella/{file}"),
+            &format!("{line}\n{}", source_text()),
+        );
+        sample.list(&[("crates/format/src/cbor.rs", &first), (file, &line)]);
+        sample.commit("capsella");
+        let expected = format!("{file}:1: the copy goes on after {last} at {file}:1 in commit ");
+        sample.fails(&[&expected]);
+    }
+
+    // Other code may follow, even if it begins alike.
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L4");
+    let code: String = CODE.split_inclusive('\n').take(2).collect();
+    let text = format!("{line}\n{code}}}\n\nfn mine() {{}}\n");
+    sample.write(&format!("capsella/{file}"), &text);
+    sample.list(&[("crates/format/src/cbor.rs", &first), (file, &line)]);
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+}
+
+/// Many files have the same lines around their tests.
+#[test]
+fn common_lines_are_no_sign_of_a_longer_copy() {
+    let sample = Sample::new("common");
+    let file = "crates/format/tests/tested.rs";
+    let tests = |name: &str| {
+        format!(
+            "#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn {name}() {{}}\n}}\n"
+        )
+    };
+    let source = format!("{CODE}\n{}", tests("theirs"));
+    sample.write("clatra/crates/core/src/tested.rs", &source);
+    sample.commit("clatra");
+    sample.remove(CBOR);
+    let test = "    #[test]\n    fn theirs() {}\n}\n";
+    for (lines, text, code) in [
+        ("#L1-L3", format!("{CODE}\n{}", tests("mine")), 0),
+        ("#L9-L10", test.to_string(), 0),
+        ("#L1-L4", source, 1),
+    ] {
+        let line = sample.line(&format!("clatra crates/core/src/tested.rs{lines}"));
+        sample.write(&format!("capsella/{file}"), &format!("{line}\n{text}"));
+        sample.list(&[(file, &line)]);
+        sample.commit("capsella");
+        let (status, errors) = sample.run();
+        assert_eq!(status, Some(code), "{lines}: {errors}");
+    }
+}
+
+/// Without the lines, or the whole hash, nobody can find the source again.
+#[test]
+fn origin_names_the_lines() {
+    let sample = Sample::new("names-lines");
+    let good = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let commit = sample.git("clatra", &["rev-parse", "HEAD"]);
+    let commit = commit.trim();
+    for line in [
+        good.replace("#L3-L5", ""),
+        good.replace("#L3-L5", "#L5-L3"),
+        good.replace("#L3-L5", "#L0-L3"),
+        good.replace("#L3-L5", "#L03-L5"),
+        good.replace("#L3-L5", "#L3-L+5"),
+        good.replace(commit, &commit[..12]),
+        good.replace(commit, &commit.to_uppercase()),
+        good.replace(commit, "main"),
+    ] {
+        sample.list(&[("crates/format/src/cbor.rs", &good)]);
+        sample.write(CBOR, &format!("{line}\n{CODE}"));
+        sample.fails(&["cbor.rs:1: names a source, but not as in AGENTS.md: "]);
+        sample.list(&[("crates/format/src/cbor.rs", &line)]);
+        sample.fails(&["BORROWED.md: unclear: "]);
+    }
+
+    // The source has seven lines.
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L8");
+    let rest = source_text().replace("//! Numbers.\n\n", "");
+    sample.write(CBOR, &format!("{line}\n{rest}"));
+    sample.list(&[("crates/format/src/cbor.rs", &line)]);
+    sample.commit("capsella");
+    sample.fails(&["cbor.rs:1: cannot be compared with clatra: the file has 7 lines"]);
+}
+
+/// A file may hold several pieces, each below its own line, and they may come one
+/// after another. The `#!` line and the one about a permission are no code.
+#[test]
+fn pieces_and_scripts_are_compared() {
+    let sample = Sample::new("pieces");
+    let script = "#!/bin/sh\nset -eu\necho \"$1\"\n";
+    sample.write("clatra/crates/core/run.sh", script);
+    sample.write(
+        "clatra/crates/cli/src/keys.rs",
+        "struct Key;\nstruct Store;\n",
+    );
+    sample.commit("clatra");
+
+    let first = sample.line("clatra crates/core/src/cbor.rs#L7-L7");
+    let second = sample.line("clatra crates/core/src/cbor.rs#L3-L4");
+    let key = sample.line("clatra crates/cli/src/keys.rs#L2-L2");
+    let note = "// The source says GPL-3.0-only; its owner allowed Apache-2.0, see BORROWED.md.";
+    let run = sample
+        .line("clatra crates/core/run.sh#L1-L3")
+        .replace("//", "#");
+    let part = sample
+        .line("clatra crates/core/run.sh#L2-L2")
+        .replace("//", "#");
+    // Each comes in a commit of its own, below what is there already, changed.
+    let mut pieces = String::new();
+    let code: Vec<&str> = CODE.split_inclusive('\n').collect();
+    for (line, code) in [
+        (&first, "fn other() {}\n".to_string()),
+        (&second, code[..2].concat()),
+        (&key, format!("{note}\nstruct Store;\n")),
+    ] {
+        pieces = format!("{}{line}\n{code}", pieces.replace("other", "changed"));
+        sample.write(CBOR, &pieces);
+        sample.commit("capsella");
+    }
+    let (start, rest) = script.split_once('\n').expect("one line");
+    sample.write("capsella/run.sh", &format!("{start}\n{run}\n{rest}"));
+    sample.write(
+        "capsella/part.sh",
+        &format!("#!/bin/bash\n{part}\nset -eu\n"),
+    );
+    let pieces = [first, second, key].join("\n");
+    let copies = [
+        ("crates/format/src/cbor.rs", &pieces),
+        ("part.sh", &part),
+        ("run.sh", &run),
+    ];
+    sample.list(&copies.map(|(file, lines)| (file, lines.as_str())));
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    // Nothing has to lead to a script, not even in later commits.
+    sample.write("capsella/later.sh", "");
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    // The first line of the script is compared too.
+    let again = run.replace("run.sh#L1-L3", "run.sh#L1-L2");
+    sample.write("capsella/run.sh", &format!("#!/bin/bash\n{again}\n{rest}"));
+    sample.commit("capsella");
+    sample.fails(&["run.sh:2: not an exact copy: L1 of the source differs at run.sh:2 "]);
+}
+
+/// No answer must never look like a good one.
+#[test]
+fn comparison_that_cannot_be_made_fails() {
+    let sample = Sample::new("cannot");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L7-L7");
+    let old = sample.read(CBOR);
+    let more = format!("{old}\n{line}\nfn other() {{}}\n");
+    sample.write(CBOR, &more);
+    sample.list(&[(
+        "crates/format/src/cbor.rs",
+        &format!("{}\n{line}", &old[..old.find('\n').unwrap()]),
+    )]);
+    sample.fails(&["cbor.rs:6: cannot be compared: no commit brings this line"]);
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    let rename = |from: &str, to: &str| {
+        fs::rename(sample.0.join(from), sample.0.join(to)).expect("cannot rename");
+    };
+    rename("clatra", "elsewhere");
+    let advice = "clone it beside this repository, or run `git fetch` there";
+    let first = "cbor.rs:1: cannot be compared with clatra: ";
+    sample.fails(&[first, "cbor.rs:6: cannot", advice]);
+    // A clone that is behind.
+    sample.write("clatra/README.md", "");
+    sample.commit("clatra");
+    sample.fails(&[first, advice]);
+    fs::remove_dir_all(sample.0.join("clatra")).expect("cannot remove");
+    rename("elsewhere", "clatra");
+
+    // The oldest commit of a cut history seems to bring everything.
+    rename("capsella", "whole");
+    let url = format!("file://{}", sample.0.join("whole").display());
+    sample.git("", &["clone", "--quiet", "--depth=1", &url, "capsella"]);
+    sample.fails(&["borrowed: the history is cut off"]);
+}
+
+/// Settings and replacements that a developer may have change nothing.
+#[test]
+fn settings_of_git_do_not_matter() {
+    let sample = Sample::new("settings");
+    sample.write("attributes", "*.rs -diff\n");
+    let attributes = sample.0.join("attributes").display().to_string();
+    for (name, value) in [
+        ("core.attributesFile", attributes.as_str()),
+        ("diff.orderFile", "/nonexistent"),
+        ("log.showRoot", "false"),
+        ("log.showSignature", "true"),
+        ("log.diffMerges", "separate"),
+        ("diff.renames", "copies"),
+        ("color.ui", "always"),
+    ] {
+        sample.git("capsella", &["config", name, value]);
+    }
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    sample.write("clatra/other.rs", "other\n");
+    let other = sample.git("clatra", &["hash-object", "-w", "other.rs"]);
+    let blob = sample.git("clatra", &["rev-parse", "HEAD:crates/core/src/cbor.rs"]);
+    sample.git("clatra", &["replace", blob.trim(), other.trim()]);
+    assert_eq!(sample.run(), (Some(0), String::new()));
+}
+
+/// A copy may lack its `mod` line in the commit that brings it, because it often
+/// does not build before it is changed. After that it must be compiled.
+#[test]
+fn copy_is_connected() {
+    let sample = Sample::new("connected");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let lib = "capsella/crates/format/src/lib.rs";
+    sample.git("capsella", &["reset", "--quiet", "--hard", "HEAD~1"]);
+    let output = sample.output();
+    assert_eq!(output.status.code(), Some(0));
+    let notes = String::from_utf8_lossy(&output.stdout);
+    let expected =
+        "crates/format/src/cbor.rs is in no crate yet: the next commit must add its `mod`";
+    assert!(notes.contains(expected), "{notes}");
+
+    let missing = "crates/format/src/cbor.rs: borrowed, but in no crate: no `mod` leads to it";
+    for text in [
+        "",
+        "// mod cbor;\n/* mod cbor; */\nconst A: &str = \"mod cbor;\";\n",
+        "mod cborg;\nmod cbor { }\nuse cbor;\n",
+        "mod inner { mod cbor; }\n",
+        "mod other;\n",
+    ] {
+        sample.write(lib, &format!("{text}// Changed.\n"));
+        sample.commit("capsella");
+        sample.fails(&[missing]);
+    }
+    sample.write(lib, "/// Numbers.\n#[cfg(unix)]\npub(crate) mod cbor;\n");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    // Files in other places, and the text of the file that has to lead there.
+    let copy = format!("{line}\n{CODE}");
+    for (file, from, text, connected) in [
+        ("src/cbor/new.rs", "src/cbor.rs", "mod new;", true),
+        ("src/new.rs", "src/cbor.rs", "mod new;", false),
+        ("src/journal/mod.rs", "src/lib.rs", "mod journal;", true),
+        ("src/journal/a.rs", "src/journal/mod.rs", "mod a;", true),
+        ("src/lost/a.rs", "src/lost.rs", "mod a;", false),
+        ("tests/a.rs", "src/lib.rs", "", true),
+        ("tests/common/mod.rs", "tests/a.rs", "mod common;", true),
+        ("tests/common/b.rs", "tests/a.rs", "mod b;", false),
+        ("src/bin/a.rs", "src/lib.rs", "", true),
+        ("src/bin/b/main.rs", "src/lib.rs", "", true),
+        ("build.rs", "src/lib.rs", "", true),
+        ("a.rs", "src/lib.rs", "mod a;", false),
+    ] {
+        let folder = "capsella/crates/format";
+        sample.write(&format!("{folder}/{file}"), &copy);
+        let from = format!("{folder}/{from}");
+        let old = fs::read_to_string(sample.0.join(&from)).unwrap_or_default();
+        sample.write(&from, &format!("{old}\n{text}\n"));
+        sample.commit("capsella");
+        let (_, errors) = sample.run();
+        let reported = errors.contains(&format!("format/{file}: borrowed, but in no crate"));
+        assert_eq!(reported, !connected, "{file}: {errors}");
+    }
+}
+
+#[test]
+fn notice_comes_with_the_code() {
+    let sample = Sample::new("notice");
+    let notice = "Hikae\nCopyright 2026 Hikae contributors\n";
+    sample.write("hikae/NOTICE", notice);
+    sample.write("hikae/crates/wire/src/limits.rs", "const A: u8 = 1;\n");
+    sample.commit("hikae");
+    let old = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let line = sample.line("hikae crates/wire/src/limits.rs#L1-L1");
+    let file = "crates/format/build.rs";
+    sample.write(
+        &format!("capsella/{file}"),
+        &format!("{line}\nconst A: u8 = 1;\n"),
+    );
+    sample.list(&[("crates/format/src/cbor.rs", &old), (file, &line)]);
+    sample.commit("capsella");
+    let missing = "build.rs:1: `NOTICE` lacks the text of the one in hikae";
+    sample.fails(&[missing]);
+
+    sample.write("capsella/NOTICE", "Hikae\nCopyright Hikae contributors\n");
+    sample.commit("capsella");
+    sample.fails(&[missing]);
+
+    sample.write("capsella/NOTICE", &format!("Capsella\n\n{notice}"));
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
 }

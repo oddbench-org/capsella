@@ -21,7 +21,8 @@ pub fn is_hash(text: &str, len: usize) -> bool {
 }
 
 /// Some lines of a file at a commit, written as in a provenance line:
-/// `<repository> <path>#L<first>-L<last> at <commit>, <license>`.
+/// `<repository> <path>#L<first>-L<last> at <commit>, <license>`. The commit is a
+/// whole hash, by SHA-256 as in all these repositories.
 #[derive(Debug)]
 pub struct Source<'a> {
     pub repository: &'a str,
@@ -40,14 +41,18 @@ impl Source<'_> {
         let (repository, path) = file.split_once(' ')?;
         let (first, last) = lines.split_once("-L")?;
         repository.strip_prefix("oddbench-org/")?;
-        Some(Source {
+        let source = Source {
             repository,
             path,
             first: first.parse().ok()?,
             last: last.parse().ok()?,
             commit,
             license,
-        })
+        };
+        // A number can also be written as `+3` or `03`.
+        let exact = lines == format!("{}-L{}", source.first, source.last);
+        let ordered = 1 <= source.first && source.first <= source.last;
+        (exact && ordered && is_hash(commit, 64)).then_some(source)
     }
 }
 

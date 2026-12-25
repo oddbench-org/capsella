@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use capsella_xtask::inventory::folders;
+
 /// Only the job `ci` is a required check, so it has to wait for all the others.
 #[test]
 fn final_job_needs_every_other_job() {
@@ -32,14 +34,34 @@ fn final_job_needs_every_other_job() {
     assert_eq!(needs, others);
 }
 
-/// Whoever forgets to run the check on a merge request does not get past it.
+/// The tests have neither the sources nor the history that this check needs, so
+/// it runs by itself, on this repository as it is.
 #[test]
-fn records_are_checked_on_every_merge_request() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/ci.yml");
-    let text = std::fs::read_to_string(path).expect("cannot read ci.yml");
+fn copies_are_compared_on_every_merge_request() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join(".github/workflows/ci.yml"));
+    let text = text.expect("cannot read ci.yml");
     assert!(text.lines().any(|line| line == "  pull_request:"));
     // It would make a failed job count as a good one.
     assert!(!text.contains("continue-on-error"));
-    let step = "      - run: cargo xtask borrowed";
-    assert!(text.lines().any(|line| line == step));
+
+    let (_, job) = text.split_once("\n  borrowed:\n").expect("no job");
+    let job = job
+        .lines()
+        .take_while(|line| line.is_empty() || line.starts_with("    "));
+    let job: Vec<&str> = job.map(str::trim).collect();
+    for step in ["- run: cargo xtask borrowed", "fetch-depth: 0"] {
+        assert!(job.contains(&step), "{step}");
+    }
+    let clones = job
+        .iter()
+        .find_map(|line| line.strip_prefix("for repository in "));
+    let clones = clones.and_then(|line| line.strip_suffix("; do"));
+    let clones: Vec<&str> = clones.expect("no clones").split(' ').collect();
+    let inventory = std::fs::read_to_string(root.join("BORROWED.md"));
+    let inventory = inventory.expect("cannot read BORROWED.md");
+    for folder in folders(&inventory).unwrap() {
+        let project = folder.repository.trim_start_matches("oddbench-org/");
+        assert!(clones.contains(&project), "{project} is not cloned");
+    }
 }
