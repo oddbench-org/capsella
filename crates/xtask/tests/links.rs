@@ -182,3 +182,19 @@ fn target_outside_repository_is_reported() {
     assert_eq!(code, Some(1), "{errors}");
     assert_eq!(errors.matches("dead link").count(), 5, "{errors}");
 }
+
+#[cfg(unix)]
+#[test]
+fn symlink_out_of_the_repository_is_dead() {
+    let tree = Tree::new("symlink", &[("a.md", "[in](in) [out](out)\n"), ("b", "")]);
+    for (link, to) in [("in", "b"), ("out", "..")] {
+        std::os::unix::fs::symlink(to, tree.0.join(link)).expect("cannot make a link");
+    }
+    tree.git(&["add", "--all", "--force"]);
+
+    let (code, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("a.md:1: dead link `out`"), "{errors}");
+    assert_eq!(errors.matches("dead link").count(), 1, "{errors}");
+}
