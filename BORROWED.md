@@ -35,6 +35,10 @@ Each item names a file here and repeats every provenance line in it.
 
   `// From oddbench-org/clatra crates/storage/src/disk.rs#L1-L704 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.`
 
+- `crates/disk/tests/failed_flushes.rs`: the test function, without its end.
+
+  `// From oddbench-org/clatra crates/storage/tests/failed_flushes.rs#L13-L32 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.`
+
 ## Permissions
 
 - `oddbench-org/clatra crates/cli/src/keys.rs`: the file is under GPL-3.0-only.
@@ -231,6 +235,9 @@ has at that commit. Whether code is here is said only in `In this repository`.
 - with changes, for `disk`: `oddbench-org/clatra crates/storage/src/disk.rs#L1-L704 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0`
   What only a tree of folders needs goes. New files are for their owner only.
   The tests come along, because they check each guarantee.
+- with changes, for `disk`: `oddbench-org/clatra crates/storage/tests/failed_flushes.rs#L13-L32 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0`
+  The test of the count of failed flushes, which needs a program of its own. Its
+  last lines are about a storage of files that is not here.
 - with changes, for `disk`: `oddbench-org/clatra crates/storage/src/testing.rs#L1-L971 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0`
   A full disk and a lost permission must be tested too, a lost permission also
   for reading a file and for listing a folder. All present faults stay.
@@ -347,6 +354,9 @@ texts also go with every program that contains the lists.
   The same count, and folders whose names cannot be read. Such folders are
   needed in tests here too, but with the error for a lost permission, so they
   are added here together with it.
+- not needed, `d6dba33b5c85f20e2b591f77e7a6fa23f0c71c379d63444e847cdc7a3e03baa6`: `crates/storage/tests/failed_flushes.rs`
+  Only lines outside the copied ones have changed: the imports and the end, which
+  stores a file of that project.
 - not needed, `8a738a23c1cc9d4fe77894ff96e9dddbc09956dbfff6edc13bfe5ccbbce0d239`: `crates/model/src/log.rs`
   Two of the three parts to be taken are the same, and the first one has new
   lines only for vouching. Here no entry is written only to vouch for those of a
