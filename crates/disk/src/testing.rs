@@ -21,10 +21,12 @@ pub enum Fault {
     /// This and every later operation fails until [`TestDisk::restart`].
     PowerLoss,
     /// Only this operation fails. A write is half done then, and
-    /// [`Disk::set_len`] is done in full. A failed [`Disk::sync`] loses the data
-    /// written before it, as on Linux: flushing again reports success although
-    /// the data never reaches the disk. That goes for every file of the device:
-    /// the system may have handed any of it to the drive by itself.
+    /// [`Disk::set_len`] is done in full. After a failed [`Disk::sync`] nobody
+    /// knows what became of the data written before it, as on Linux: flushing
+    /// again reports success although the data may never reach the disk. That
+    /// goes for every file of the device: the system may have handed any of it to
+    /// the drive by itself. It goes for names too, as on a file system without a
+    /// journal.
     Once,
     /// This operation works, but just before it a flush of something else on
     /// the device fails, and only [`Disk::failed_flushes`] tells.
@@ -57,8 +59,8 @@ fn broken(fault: Option<Fault>) -> io::Result<()> {
     fault.map_or(Ok(()), |fault| Err(fault.error()))
 }
 
-/// A disk in memory. After a power loss only flushed data is sure to be there;
-/// of the rest any part can be, in any order.
+/// A disk in memory. After a power loss only flushed data and names are sure to
+/// be there; of the rest any part can be, in any order.
 #[derive(Debug)]
 pub struct TestDisk(Mutex<State>);
 
@@ -97,15 +99,28 @@ type Names = BTreeMap<String, usize>;
 enum Node {
     File {
         live: Vec<u8>,
-        flushed: Vec<u8>,
-        pending: Vec<Change>,
+        /// What the drive held before the changes.
+        held: Vec<u8>,
+        changes: Vec<(Change, Fate)>,
     },
     Dir {
         live: Names,
-        flushed: Names,
+        held: Names,
         /// Each item is atomic.
-        pending: Vec<Vec<(String, Option<usize>)>>,
+        changes: Vec<(Naming, Fate)>,
     },
+}
+
+/// Names with their new nodes, or without one if they go.
+type Naming = Vec<(String, Option<usize>)>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    /// A power loss leaves any part of it.
+    Written,
+    /// The same, and no flush makes sure of it any more: one has failed.
+    Doubtful,
+    Flushed,
 }
 
 #[derive(Clone, Debug)]
@@ -129,12 +144,11 @@ impl Change {
     }
 }
 
-fn apply_names(names: &mut Names, change: &[(String, Option<usize>)]) {
+/// No directory holds two names that are the same, whatever was lost before.
+fn apply_names(names: &mut Names, change: &Naming, ignores_case: bool) {
     for (name, node) in change {
-        match node {
-            Some(node) => names.insert(name.clone(), *node),
-            None => names.remove(name),
-        };
+        names.retain(|old, _| old != name && !(ignores_case && old.eq_ignore_ascii_case(name)));
+        names.extend(node.map(|node| (name.clone(), node)));
     }
 }
 
@@ -216,7 +230,7 @@ impl TestDisk {
     /// Flushes everything.
     pub fn settle(&self) {
         for node in &mut self.state().nodes {
-            node.flush();
+            node.fates().for_each(|fate| *fate = Fate::Flushed);
         }
     }
 
@@ -237,8 +251,9 @@ impl TestDisk {
         (state.fault, state.lasting, state.read_fault) = (None, None, None);
         state.is_off.store(false, Ordering::Relaxed);
         state.locks.clear();
+        let ignores_case = state.ignores_case;
         for node in &mut state.nodes {
-            node.lose(&mut random);
+            node.lose(&mut random, ignores_case);
         }
     }
 
@@ -247,7 +262,8 @@ impl TestDisk {
         let failures = state.failed_flushes.load(Ordering::Relaxed);
         if failures != state.seen_failures {
             state.seen_failures = failures;
-            state.nodes.iter_mut().for_each(Node::drop_writes);
+            let nodes = state.nodes.iter_mut();
+            nodes.for_each(|node| node.decide(Fate::Doubtful));
         }
         state
     }
@@ -315,7 +331,7 @@ impl TestDisk {
     fn rename_nodes(
         &self,
         needs_room: bool,
-        plan: impl Fn(&State) -> io::Result<Vec<(usize, Vec<(String, Option<usize>)>)>>,
+        plan: impl Fn(&State) -> io::Result<Vec<(usize, Naming)>>,
     ) -> io::Result<()> {
         let (mut state, fault) = self.changing(needs_room)?;
         let changes = plan(&state)?;
@@ -350,10 +366,10 @@ impl TestDisk {
     fn flush(&self, path: &str, find: fn(&State, &str) -> io::Result<usize>) -> io::Result<()> {
         let (mut state, fault) = self.changing(false)?;
         let index = find(&state, path)?;
-        if fault.is_some() {
+        if fault.is_none() {
+            state.nodes[index].decide(Fate::Flushed);
+        } else if !state.is_off() {
             state.failed_flushes.fetch_add(1, Ordering::Relaxed);
-        } else {
-            state.nodes[index].flush();
         }
         broken(fault)
     }
@@ -443,10 +459,10 @@ impl State {
         Ok(())
     }
 
-    fn change_names(&mut self, dir: usize, change: Vec<(String, Option<usize>)>) {
-        if let Node::Dir { live, pending, .. } = &mut self.nodes[dir] {
-            apply_names(live, &change);
-            pending.push(change);
+    fn change_names(&mut self, dir: usize, change: Naming) {
+        if let Node::Dir { live, changes, .. } = &mut self.nodes[dir] {
+            apply_names(live, &change, self.ignores_case);
+            changes.push((change, Fate::Written));
         }
     }
 }
@@ -455,93 +471,80 @@ impl Node {
     fn dir() -> Node {
         Node::Dir {
             live: Names::new(),
-            flushed: Names::new(),
-            pending: Vec::new(),
+            held: Names::new(),
+            changes: Vec::new(),
         }
     }
 
     fn file() -> Node {
         Node::File {
             live: Vec::new(),
-            flushed: Vec::new(),
-            pending: Vec::new(),
+            held: Vec::new(),
+            changes: Vec::new(),
         }
     }
 
     fn change(&mut self, change: Change) {
-        if let Node::File { live, pending, .. } = self {
+        if let Node::File { live, changes, .. } = self {
             change.apply(live);
-            pending.push(change);
+            changes.push((change, Fate::Written));
         }
     }
 
-    fn flush(&mut self) {
+    fn fates(&mut self) -> Box<dyn Iterator<Item = &mut Fate> + '_> {
         match self {
-            Node::File {
-                flushed, pending, ..
-            } => {
-                // Not a copy of `live`: a failed flush may have lost changes.
-                for change in pending.drain(..) {
-                    change.apply(flushed);
-                }
-            }
-            Node::Dir {
-                flushed, pending, ..
-            } => {
-                for change in pending.drain(..) {
-                    apply_names(flushed, &change);
-                }
-            }
+            Node::File { changes, .. } => Box::new(changes.iter_mut().map(|(_, fate)| fate)),
+            Node::Dir { changes, .. } => Box::new(changes.iter_mut().map(|(_, fate)| fate)),
         }
     }
 
-    /// After a failed flush: written data is lost although it can still be
-    /// read, as on Linux.
-    fn drop_writes(&mut self) {
-        if let Node::File { pending, .. } = self {
-            pending.retain(|change| matches!(change, Change::SetLen(_)));
-        }
+    /// Decides on what was only written so far.
+    fn decide(&mut self, now: Fate) {
+        let written = self.fates().filter(|fate| **fate == Fate::Written);
+        written.for_each(|fate| *fate = now);
     }
 
-    fn lose(&mut self, random: &mut Random) {
+    fn lose(&mut self, random: &mut Random, ignores_case: bool) {
         match self {
             Node::File {
                 live,
-                flushed,
-                pending,
+                held,
+                changes,
             } => {
-                for change in pending.drain(..) {
+                for (change, fate) in changes.drain(..) {
                     match change {
+                        change if fate == Fate::Flushed => change.apply(held),
                         _ if random.below(2) == 0 => {}
                         Change::Write(at, bytes) => {
-                            // Parts reach the disk in any order, and the file
-                            // can be longer before its new part is written.
+                            // Parts reach the disk in any order. Where one does
+                            // not, there is what was there before, or anything.
                             let part = 1 + random.below(bytes.len().max(1));
                             for (i, bytes) in bytes.chunks(part).enumerate() {
                                 let at = at + i * part;
                                 if random.below(2) == 0 {
-                                    Change::Write(at, bytes.to_vec()).apply(flushed);
+                                    Change::Write(at, bytes.to_vec()).apply(held);
                                 } else if random.below(2) == 0 {
-                                    let len = flushed.len().max(at + bytes.len());
-                                    flushed.resize(len, 0);
+                                    let other = vec![[0, 0xff][random.below(2)]; bytes.len()];
+                                    Change::Write(at, other).apply(held);
                                 }
                             }
                         }
-                        change => change.apply(flushed),
+                        change => change.apply(held),
                     }
                 }
-                live.clone_from(flushed);
+                live.clone_from(held);
             }
             Node::Dir {
                 live,
-                flushed,
-                pending,
+                held,
+                changes,
             } => {
-                let kept = random.below(pending.len() + 1);
-                for change in pending.drain(..).take(kept) {
-                    apply_names(flushed, &change);
+                for (change, fate) in changes.drain(..) {
+                    if fate == Fate::Flushed || random.below(2) == 0 {
+                        apply_names(held, &change, ignores_case);
+                    }
                 }
-                live.clone_from(flushed);
+                live.clone_from(held);
             }
         }
     }
