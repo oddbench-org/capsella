@@ -10,6 +10,9 @@
 //! not the line: another line is another copy. Without that commit or the clone the
 //! check fails.
 //!
+//! A borrowed Rust file must be in a crate, except in the commit that brings it:
+//! `mod` lines lead to it from a target that cargo finds by its place.
+//!
 //! What the command cannot see:
 //! - borrowed code without a provenance line. A comment that looks like one is
 //!   reported, unless it only names a project, links to it or gives a short hash
@@ -21,10 +24,12 @@
 //! - a provenance line in a Markdown file;
 //! - in a file that is not Rust, a comment that begins with anything but `#`, `//`,
 //!   `/*` or `<!--`, and that one of these belongs to a string: it counts;
-//! - that a library brings in a file of a program with `#[path]`;
+//! - whether a file that is not Rust is used, or a `mod` is left out by `cfg`. One
+//!   inside `mod name { .. }` is not followed, and neither is `#[path]`: a library
+//!   can bring in a file of a program that way;
 //! - lists of words and passwords: `tests/inventory.rs` checks them.
 //!
-//! Not checked yet: whether a crate uses the code, and the `NOTICE` of the source.
+//! Not checked yet: the `NOTICE` of the source.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -184,6 +189,63 @@ fn compare(root: &Path, source: &Source, copy: Option<&Copy>) -> Result<(), Stri
     Ok(())
 }
 
+/// Whether cargo finds a target in this file of a package by itself.
+fn is_target(file: &str) -> bool {
+    let parts: Vec<&str> = file.split('/').collect();
+    match parts[..] {
+        ["build.rs"] | ["src", "lib.rs" | "main.rs"] => true,
+        ["src", "bin", name] | ["tests" | "examples" | "benches", name] => name.ends_with(".rs"),
+        ["src", "bin", _, "main.rs"] | ["tests" | "examples" | "benches", _, "main.rs"] => true,
+        _ => false,
+    }
+}
+
+/// The Rust files in some crate: the targets of each package, and the files that
+/// `mod` lines lead to from there.
+fn compiled(texts: &BTreeMap<&str, String>) -> BTreeSet<String> {
+    let packages = texts
+        .keys()
+        .filter_map(|file| file.strip_suffix("Cargo.toml"));
+    let packages: Vec<&str> = packages.collect();
+    // Each file with the folder of its modules.
+    let mut queue = Vec::new();
+    for file in texts.keys() {
+        let mut inside = packages
+            .iter()
+            .filter_map(|package| file.strip_prefix(package));
+        if inside.any(is_target) {
+            let folder = file.rfind('/').map_or("", |at| &file[..=at]);
+            queue.push((file.to_string(), folder.to_string()));
+        }
+    }
+    let mut found = BTreeSet::new();
+    while let Some((file, folder)) = queue.pop() {
+        let Some(text) = texts.get(file.as_str()) else {
+            continue;
+        };
+        found.insert(file);
+        let (mut code, _) = split(text).unwrap_or_default();
+        for mark in ["{", "}", ";"] {
+            code = code.replace(mark, &format!(" {mark} "));
+        }
+        let words: Vec<&str> = code.split_whitespace().collect();
+        let mut depth = 0;
+        for (at, word) in words.iter().enumerate() {
+            match (*word, &words[at + 1..]) {
+                ("{", _) => depth += 1,
+                ("}", _) => depth -= 1,
+                ("mod", [name, ";", ..]) if depth == 0 => {
+                    let modules = format!("{folder}{name}/");
+                    queue.push((format!("{folder}{name}.rs"), modules.clone()));
+                    queue.push((format!("{modules}mod.rs"), modules));
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
 /// Every broken rule; an error means that something could not be read.
 fn check(root: &Path) -> Result<Vec<String>, String> {
     let inventory = read(root, "BORROWED.md")?;
@@ -191,16 +253,20 @@ fn check(root: &Path) -> Result<Vec<String>, String> {
     let listed = copies(&inventory)?;
     let folders = folders(&inventory)?;
     let files = tracked(root)?;
-    let mut texts = Vec::new();
+    let mut texts = BTreeMap::new();
     for file in files.iter().filter(|file| !markdown(file)) {
         let bytes = fs::read(root.join(file));
         let bytes = bytes.map_err(|error| format!("cannot read {file}: {error}"))?;
-        texts.push((file.as_str(), String::from_utf8_lossy(&bytes).into_owned()));
+        texts.insert(file.as_str(), String::from_utf8_lossy(&bytes).into_owned());
     }
+    let compiled = compiled(&texts);
     let brought = brought(root)?;
+    let head = git(root, &["rev-parse", "HEAD"])?;
     let mut problems = Vec::new();
     let mut here = BTreeSet::new();
     for (file, text) in &texts {
+        // The commits that brought the borrowed code in the file.
+        let mut commits = Vec::new();
         for (number, line) in comments(file, text)? {
             let place = format!("{file}:{number}");
             let Some(source) = origin(line) else {
@@ -228,9 +294,21 @@ fn check(root: &Path) -> Result<Vec<String>, String> {
             if source.license != from && permitted && !next.ends_with(PERMITTED) {
                 problems.push(format!("{place}: the next line must be `{PERMITTED}`"));
             }
-            if let Err(message) = compare(root, &source, brought.get(line)) {
+            let copy = brought.get(line);
+            commits.push(copy.map_or("", |copy| &copy.commit));
+            if let Err(message) = compare(root, &source, copy) {
                 problems.push(format!("{place}: {message}"));
             }
+        }
+        if commits.is_empty() || !file.ends_with(".rs") || compiled.contains(*file) {
+            continue;
+        }
+        if commits.contains(&head.trim()) {
+            println!("borrowed: {file} is in no crate yet: the next commit must add its `mod`");
+        } else {
+            problems.push(format!(
+                "{file}: borrowed, but in no crate: no `mod` leads to it"
+            ));
         }
     }
     for (file, line) in listed.difference(&here) {
