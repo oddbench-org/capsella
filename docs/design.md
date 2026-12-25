@@ -1576,3 +1576,99 @@ others.
 - **Search** runs in the memory of the agent. Titles and addresses are not
   written to disk in plaintext, except the list for the iPhone suggestions and
   AutoFill on macOS.
+
+## Settings
+
+The owner controls the behavior of the app. The values below are
+recommendations: next to a setting the app explains in one sentence the risk of
+the others, but does not forbid the choice. Nine settings are in view, the rest
+are in "Advanced", and three technical ones are available only from the command
+line.
+
+### In view
+
+| Setting | What can be chosen | We recommend | Applies |
+| --- | --- | --- | --- |
+| Locking | "Convenient": together with the screen. "Normal": also on sleep, a user switch and after 10 minutes without input. "Strict": also when the YubiKey is removed, and after a reboot the password is needed. "Custom": any time and any set of events | "Normal" | On the device |
+| What to unlock with | Biometrics, YubiKey, password | Biometrics. On Linux YubiKey or password | On the device |
+| How long a confirmation lasts | Every time; 1, 3, 5, 10, 15, 30, 60 minutes or a time of your own; until the app is closed, the screen is locked, the device goes to sleep or the vault is locked | Every time | On the device |
+| Clipboard clearing | From 5 seconds to "do not clear", right after pasting where the OS allows it | 30 seconds | On the device |
+| Offer to save a password | Always, never, a list of exceptions | Always | On the device |
+| Address form of a new entry | Site domain, host name, address without parameters, full address | Host name | In the vault |
+| Suggestions above the iPhone keyboard | On, off | On | On the device |
+| Reminders | Enter the password; find the sheet and the spare YubiKey. Each has its own period or "never" | The password once a month, the sheet and YubiKey once in 6 months | On the device |
+| Update check | By itself, on request, never | By itself | On the device |
+
+The password generator is set up in its own window: length, character sets,
+words. By default 20 characters or 6 words.
+
+### Advanced
+
+| Setting | What can be chosen | We recommend | Applies |
+| --- | --- | --- | --- |
+| Several vaults | Open all together, each separately | All together | On the device |
+| Limit on frequent handing out | The number of entries and the time, off | 10 entries in 5 minutes and 40 different ones in a day | On the device |
+| What to confirm an entry with | YubiKey, biometrics, either of them | Either | On the device |
+| New entries with confirmation | For chosen types and tags | Off | In the vault |
+| Fill on page load | Off, for chosen entries, for all | Off. If needed, then for chosen entries | On the device, the marker in the entry |
+| Passwords through the command line | Permission for a terminal window, ask every time, without questions, off | Permission for a terminal window, until the lock | On the device |
+| Input emulation | Off, on, delay | Off | On the device |
+| The window in screenshots | Hide, show | Hide where the OS can do that | On the device |
+| Storage check | 15 or 30 seconds; 1, 5, 15, 30 or 60 minutes; manually. Separately for a mobile network and the background | 1 minute while the app is open | On the device |
+| Downloading attachments | At once, on request, only over Wi-Fi | Computer: at once. Phone: on request | On the device |
+| Trash | From 1 day to "do not purge" | 30 days | In the vault |
+| Password history | From 0 to "all" | 20 | In the vault |
+
+### Command line only
+
+| Setting | What can be chosen | We recommend | Applies |
+| --- | --- | --- | --- |
+| Guessing cost of unlocking on this device | From the minimum of the format and higher | Picked so that unlocking takes about a second | On the device |
+| Gathering of edits and frequency of snapshots | Time, number of records, volume | 2 seconds; 256 records or 1 MiB | On the device |
+| How long to wait for a silent device | From 30 days to "always" | 90 days | In the vault |
+
+The owner does not change the guessing cost for the methods that work on any
+device. A new version of the program raises it. It cannot be lowered.
+
+### Rules for settings
+
+1. There are no hard-wired periods and limits of behavior in the code, except
+   those named in the section "What cannot be configured", the storage check
+   every 2–3 seconds on the connection screen and the first password reminders.
+   Each setting is described once in the `settings` crate: allowed values,
+   recommendation, explanation, where it applies.
+2. The app, the command line and the help are built from this list. A test makes
+   sure that no setting is lost.
+3. Before weakening protection the app always asks for the password. This cannot
+   be turned off. Otherwise a random person at an open computer would turn off
+   the locking.
+4. Vault settings are stored as edits in the log. A weakening that came from
+   another device is shown to the owner by the app.
+5. Device settings are in its encrypted local copy. In plaintext only what is
+   needed before unlocking is stored: language, theme, storage address and the
+   frequency of its check, the unlock methods. Substituting these values opens
+   no keys.
+6. A new feature with a choice of behavior is added together with its setting.
+
+### What cannot be configured
+
+- **Format rules:** algorithms, record sizes, the order of signature checks, the
+  Argon2id minimum. They must match on all devices, and a switch would become a
+  way to weaken someone else's vault.
+- **Checks against tampering:** QR code, six digits or a file and the password
+  at connection, rollback alarms, the check of a snapshot before deletion, the
+  server certificate or key. The owner compares a home server's own certificate
+  by fingerprint once, and the app remembers it.
+- **Agent protection:** the check of the programs that address it, and the
+  protection of its memory.
+- **Protection against a malicious site:** the address check, the ban on filling
+  in frames of other sites, the conditions of fill on page load.
+- **Site icons** are never loaded: the request would give away on which sites
+  there are accounts.
+- **Protection periods:** the line about a new device and about an added or
+  removed YubiKey or sheet is visible for 7 days, we wait for another device's
+  access change marker for 10 minutes, we renew our own after 5 minutes. For one
+  code and in one attempt with six digits the existing device answers one new
+  device. There can be three wrong numbers in a row. Once a week we read the
+  files in the storage again. Softer values would stop protecting.
+- **There is no telemetry:** the app does not collect or send statistics.
