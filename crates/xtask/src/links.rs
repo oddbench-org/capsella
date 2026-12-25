@@ -128,8 +128,7 @@ fn dead(root: &Path, files: &[String], file: &str, link: &str) -> Result<bool, S
     let Some(target) = target.filter(|target| exists(root, files, target)) else {
         return Ok(true);
     };
-    let _ = target;
-    Ok(false)
+    Ok(link.ends_with('/') && files.contains(&target))
 }
 
 /// Checks the links of every tracked Markdown file under `root`.
