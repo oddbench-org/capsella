@@ -54,8 +54,8 @@ fn borrowed(inventory: &str) -> Result<BTreeMap<&str, Files<'_>>, String> {
     Ok(sources)
 }
 
-/// The clone of a source beside this repository, if it has the whole history and
-/// says which branch is the main one.
+/// The clone of a source beside this repository, if it has the whole history.
+/// Says how far its main branch goes.
 fn clone_of(root: &Path, project: &str) -> Result<PathBuf, String> {
     let clone = root.join("..").join(project);
     if !clone.join(".git").exists() {
@@ -69,10 +69,17 @@ fn clone_of(root: &Path, project: &str) -> Result<PathBuf, String> {
             "the history of ../{project} is cut off, run `git fetch --unshallow` there"
         ));
     }
-    let main = git(&clone, &["rev-parse", "--verify", MAIN]);
-    main.map_err(|error| {
+    let tip = [
+        "log",
+        "-1",
+        "--no-show-signature",
+        "--format=%H of %cs",
+        MAIN,
+    ];
+    let tip = git(&clone, &tip).map_err(|error| {
         format!("{error}: run `git remote set-head origin --auto` in ../{project}")
     })?;
+    eprintln!("upstream: {project}: looked up to {}", tip.trim());
     Ok(clone)
 }
 
@@ -136,17 +143,6 @@ fn report(root: &Path) -> Result<String, String> {
     let mut report = String::new();
     for (project, files) in borrowed(&inventory)? {
         let clone = clone_of(root, project)?;
-        let tip = git(
-            &clone,
-            &[
-                "log",
-                "-1",
-                "--no-show-signature",
-                "--format=%H of %cs",
-                MAIN,
-            ],
-        )?;
-        eprintln!("upstream: {project}: looked up to {}", tip.trim());
         let mut changes = changes(&clone, project, &files)?;
         changes.retain(|(_, commit), (_, paths)| {
             paths.retain(|path| !decided.contains(&(commit.as_str(), path.as_str())));
@@ -168,11 +164,7 @@ fn report(root: &Path) -> Result<String, String> {
         }
     }
     if !report.is_empty() {
-        report.insert_str(
-            0,
-            "These commits change borrowed code, and `BORROWED.md` has no decision about\n\
-             them under `Upstream changes`.\n",
-        );
+        report = format!("Changes without a decision in `BORROWED.md`:\n{report}");
     }
     Ok(report)
 }
