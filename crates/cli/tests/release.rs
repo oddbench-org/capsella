@@ -24,3 +24,14 @@ fn release_fails_without_feature() {
     assert!(!output.status.success(), "{log}");
     assert!(log.contains("error: the format is not frozen"), "{log}");
 }
+
+#[test]
+fn release_builds_with_feature() {
+    let args = ["--features", "unfinished-format", "--", "--version"];
+    let output = cargo_release("run", &args);
+
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{log}");
+    let version = String::from_utf8_lossy(&output.stdout);
+    assert!(version.contains("unfinished format"), "{version}");
+}
