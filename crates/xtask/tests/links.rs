@@ -391,3 +391,13 @@ fn fence_in_a_list_item_hides_nothing() {
     assert!(errors.contains("a.md:5: dead link `gone`"), "{errors}");
     assert!(errors.contains("a.md:5: dead link `#build`"), "{errors}");
 }
+
+#[test]
+fn more_than_one_root_is_a_usage_error() {
+    let status = command(env!("CARGO_BIN_EXE_capsella-xtask"))
+        .args(["links", ".", "."])
+        .output()
+        .expect("cannot run xtask");
+
+    assert_eq!(status.status.code(), Some(2));
+}
