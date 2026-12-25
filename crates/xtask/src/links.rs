@@ -5,9 +5,10 @@
 //! - an anchor on a file that is not Markdown, such as `main.rs#L1`, is not
 //!   checked;
 //! - HTML links (`href`, `src`) and whatever is inside a comment are not
-//!   checked, and HTML anchors (`<a name>`, `id`) are not found;
-//! - anchors may differ from GitHub's for emoji names such as `:smile:`, for `²`
-//!   and for marks outside U+0300..U+036F other than U+FE0F;
+//!   checked, and HTML headings and anchors (`<h1>`, `<a name>`,
+//!   `id`) are not found;
+//! - anchors may differ from GitHub's for `²` and for marks
+//!   outside U+0300..U+036F other than U+FE0F;
 //! - some live links are reported: with a query (`i.png?raw=true`), `tel:`,
 //!   `ftp:`, `//host`, to a first heading after a byte order mark, and two
 //!   brackets in a row in plain text (`x[i][j]`);
