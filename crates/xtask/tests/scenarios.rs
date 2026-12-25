@@ -86,7 +86,7 @@ fn test_without_scenario_fails() {
 fn ignored_test_is_reported() {
     let tree = Tree::new(
         "ignored",
-        "### open_vault\n### close_vault\n### lock_vault\n### wipe_vault\n",
+        "### open_vault\n### close_vault\n### lock_vault\n### wipe_vault\n### seal_vault\n",
         concat!(
             "// scenario: open_vault\n#[test]\n#[ignore]\nfn a() {}\n",
             "// scenario: close_vault\n#[ignore = \"slow [1]\"]\n/// Text.\n#[test]\nfn b() {}\n",
@@ -94,6 +94,9 @@ fn ignored_test_is_reported() {
             // One test that runs is enough.
             "// scenario: lock_vault\n#[test]\n#[ignore]\nfn d() {}\n",
             "// scenario: lock_vault\n#[test]\nfn e() {}\n",
+            // The order of the two does not matter.
+            "// scenario: seal_vault\n#[test]\nfn f() {}\n",
+            "// scenario: seal_vault\n#[test]\n#[ignore]\nfn g() {}\n",
         ),
     );
 
