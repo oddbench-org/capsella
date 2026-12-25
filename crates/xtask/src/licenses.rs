@@ -6,7 +6,7 @@ use std::process::{Command, ExitCode};
 use serde_json::Value;
 
 /// The crates under GPL-3.0-only. Every other crate is Apache-2.0.
-const GPL_CRATES: [&str; 2] = ["capsella-cli", "capsella-xtask"];
+pub const GPL_CRATES: [&str; 2] = ["capsella-cli", "capsella-xtask"];
 const GPL: &str = "GPL-3.0-only";
 const APACHE: &str = "Apache-2.0";
 
