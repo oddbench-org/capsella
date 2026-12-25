@@ -166,7 +166,7 @@ impl Drop for Locked {
     }
 }
 
-/// Every full flush of this program goes through here. Which drive has failed
+/// Every flush of this program goes through here. Which drive has failed
 /// is not worth knowing: then nothing that waits for a flush is trusted.
 static FLUSHES: Flushes = Flushes::new();
 
