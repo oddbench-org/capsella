@@ -119,3 +119,19 @@ fn outside_checkout_is_an_error() {
     assert_eq!(code, Some(1), "{errors}");
     assert!(errors.contains("git ls-files failed"), "{errors}");
 }
+
+/// `git ls-files` alone lists the folder it is started in, and no more.
+#[test]
+fn whole_repository_is_checked_from_a_subfolder() {
+    let tree = Tree::new("subfolder", &[("a.md", "[x](gone)\n"), ("sub/b", "")]);
+
+    let output = command(env!("CARGO_BIN_EXE_capsella-xtask"))
+        .arg("links")
+        .arg(&tree.0)
+        .current_dir(tree.0.join("sub"))
+        .output()
+        .expect("cannot run xtask");
+
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+}
