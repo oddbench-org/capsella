@@ -1,6 +1,6 @@
 # Capsella
 
-Capsella is going to be a password manager whose encrypted database belongs to
+Capsella is going to be a password manager whose encrypted vault belongs to
 its owner, syncs through any storage and needs no server.
 
 > **Warning.** The format is not frozen, and Capsella must not yet hold the only
