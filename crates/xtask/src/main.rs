@@ -3,10 +3,7 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-mod licenses;
-mod links;
-mod rules;
-mod scenarios;
+use capsella_xtask::{licenses, links, rules, scenarios};
 
 /// One `cargo xtask` command.
 struct Command {
