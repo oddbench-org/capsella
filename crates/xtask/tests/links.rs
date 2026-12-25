@@ -377,3 +377,17 @@ fn non_ascii_next_to_backticks_is_read() {
     assert_eq!(code, Some(1), "{errors}");
     assert!(errors.contains("a.md:2: dead link `gone`"), "{errors}");
 }
+
+/// The closing fence of a list item must not open a block of its own.
+#[test]
+fn fence_in_a_list_item_hides_nothing() {
+    let text = "1. ```sh\n   # build\n   ```\n\nSee [x](gone) and [y](#build).\n\n\
+                2. ```sh\n   cargo test\n   ```\n";
+    let tree = Tree::new("list-fence", &[("a.md", text)]);
+
+    let (code, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("a.md:5: dead link `gone`"), "{errors}");
+    assert!(errors.contains("a.md:5: dead link `#build`"), "{errors}");
+}
