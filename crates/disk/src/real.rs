@@ -199,11 +199,19 @@ impl Flushes {
     }
 }
 
-/// On macOS a network drive has no full flush. The other one reaches the server,
-/// and that is all that can be done: it is no failure.
 fn flush_drive(file: &File) -> io::Result<()> {
-    match file.sync_all() {
-        #[cfg(target_vendor = "apple")]
+    let flushed = file.sync_all();
+    #[cfg(target_vendor = "apple")]
+    let flushed = or_plainly(flushed, file);
+    flushed
+}
+
+/// `flushed` is what the full flush has said. On macOS a network drive has none.
+/// The plain one reaches the server, and that is all that can be done: it is no
+/// failure.
+#[cfg(target_vendor = "apple")]
+fn or_plainly(flushed: io::Result<()>, file: &File) -> io::Result<()> {
+    match flushed {
         Err(e) if e.kind() == ErrorKind::Unsupported => {
             Ok(rustix::io::retry_on_intr(|| rustix::fs::fsync(file))?)
         }
@@ -456,6 +464,24 @@ mod tests {
         }
     }
 
+    /// `/dev/null` refuses the full flush, but not as a network drive does, and takes
+    /// the plain one. A pipe refuses both. So they tell which one was asked for.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn plain_flush_is_only_for_what_has_no_full_one() {
+        let null = File::open("/dev/null").unwrap();
+        flush_drive(&null).unwrap_err();
+        let failed = Err(ErrorKind::StorageFull.into());
+        assert_eq!(kind(or_plainly(failed, &null)), ErrorKind::StorageFull);
+        let unsupported = || Err(ErrorKind::Unsupported.into());
+        or_plainly(unsupported(), &null).unwrap();
+        let (pipe, _writer) = io::pipe().unwrap();
+        let pipe = File::from(std::os::fd::OwnedFd::from(pipe));
+        let refused = or_plainly(unsupported(), &pipe);
+        assert_eq!(kind(refused), ErrorKind::InvalidInput);
+        or_plainly(Ok(()), &pipe).unwrap();
+    }
+
     /// As if each had taken the name of a file just after the look at it.
     #[cfg(unix)]
     #[test]
@@ -499,8 +525,25 @@ mod tests {
         drop(copy);
     }
 
-    /// Not the count of the program: what other tests store would be refused.
-    /// That one has a test in a program of its own, `tests/failed_flushes.rs`.
+    /// Every failure is in the count that everybody asks for. It goes for the whole
+    /// program, so no other test here may ask whether something has failed.
+    #[test]
+    fn failed_flush_is_in_the_count_of_the_program() {
+        let disk = Arc::new(RealDisk::new(""));
+        let before = disk.failed_flushes();
+        FLUSHES.count(|| Err(ErrorKind::Other.into())).unwrap_err();
+        assert_eq!(disk.failed_flushes(), before + 1);
+        crate::none_failed_since(&disk, before).unwrap_err();
+        // A real one, too.
+        #[cfg(unix)]
+        {
+            let null = File::open("/dev/null").unwrap();
+            FLUSHES.flush(&null).unwrap_err();
+            assert_eq!(disk.failed_flushes(), before + 2);
+        }
+    }
+
+    /// A count of its own, because of the test before.
     #[test]
     fn count_waits_for_flushes_that_can_still_fail() {
         let flushes = Flushes::new();
