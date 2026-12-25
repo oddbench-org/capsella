@@ -7,6 +7,7 @@
 //! - borrowed code without a provenance line. A comment that looks like one is
 //!   reported, unless it only names a project, links to it or gives a short hash
 //!   without the name of the organisation;
+//! - that `Decisions` says nothing about a copy;
 //! - a provenance line in a Markdown file;
 //! - in a file that is not Rust, a comment that begins with anything but `#`, `//`,
 //!   `/*` or `<!--`, and that one of these belongs to a string: it counts;
@@ -21,7 +22,7 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-use crate::inventory::{copies, names_source, origin};
+use crate::inventory::{copies, decisions, names_source, origin};
 use crate::links::{markdown, read, tracked};
 use crate::scenarios::split;
 
@@ -57,6 +58,7 @@ fn comments<'a>(file: &str, text: &'a str) -> Result<Vec<(usize, &'a str)>, Stri
 /// Every broken rule; an error means that something could not be read.
 fn check(root: &Path) -> Result<Vec<String>, String> {
     let inventory = read(root, "BORROWED.md")?;
+    decisions(&inventory)?;
     let listed = copies(&inventory)?;
     let files = tracked(root)?;
     let mut texts = Vec::new();
