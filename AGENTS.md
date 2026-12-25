@@ -24,6 +24,10 @@ storage), the origin of code or the source of a fact.
 
   `// From oddbench-org/<repo> <path>#L<first>-L<last> at <commit>, Apache-2.0.`
 
+  In a script it begins with `# From` and stands below the `#!` line. Code from a
+  file under `Permissions` in `BORROWED.md` has the line shown there as well,
+  directly below the first one.
+
 - The same entry goes into `BORROWED.md`.
 - The line stays as it is when the code below it changes, moves or is split:
   `cargo xtask borrowed` finds the first commit by it and compares the copy with

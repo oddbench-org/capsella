@@ -557,3 +557,66 @@ fn origin_names_the_lines() {
     sample.commit("capsella");
     sample.fails(&["cbor.rs:1: cannot be compared with clatra: the file has 7 lines"]);
 }
+
+/// A file may hold several pieces, each below its own line, and they may come one
+/// after another. The `#!` line and the one about a permission are no code.
+#[test]
+fn pieces_and_scripts_are_compared() {
+    let sample = Sample::new("pieces");
+    let script = "#!/bin/sh\nset -eu\necho \"$1\"\n";
+    sample.write("clatra/crates/core/run.sh", script);
+    sample.write(
+        "clatra/crates/cli/src/keys.rs",
+        "struct Key;\nstruct Store;\n",
+    );
+    sample.commit("clatra");
+
+    let first = sample.line("clatra crates/core/src/cbor.rs#L7-L7");
+    let second = sample.line("clatra crates/core/src/cbor.rs#L3-L4");
+    let key = sample.line("clatra crates/cli/src/keys.rs#L2-L2");
+    let note = "// The source says GPL-3.0-only; its owner allowed Apache-2.0, see BORROWED.md.";
+    let run = sample
+        .line("clatra crates/core/run.sh#L1-L3")
+        .replace("//", "#");
+    let part = sample
+        .line("clatra crates/core/run.sh#L2-L2")
+        .replace("//", "#");
+    // Each comes in a commit of its own, below what is there already, changed.
+    let mut pieces = String::new();
+    let code: Vec<&str> = CODE.split_inclusive('\n').collect();
+    for (line, code) in [
+        (&first, "fn other() {}\n".to_string()),
+        (&second, code[..2].concat()),
+        (&key, format!("{note}\nstruct Store;\n")),
+    ] {
+        pieces = format!("{}{line}\n{code}", pieces.replace("other", "changed"));
+        sample.write(CBOR, &pieces);
+        sample.commit("capsella");
+    }
+    let (start, rest) = script.split_once('\n').expect("one line");
+    sample.write("capsella/run.sh", &format!("{start}\n{run}\n{rest}"));
+    sample.write(
+        "capsella/part.sh",
+        &format!("#!/bin/bash\n{part}\nset -eu\n"),
+    );
+    let pieces = [first, second, key].join("\n");
+    let copies = [
+        ("crates/format/src/cbor.rs", &pieces),
+        ("part.sh", &part),
+        ("run.sh", &run),
+    ];
+    sample.list(&copies.map(|(file, lines)| (file, lines.as_str())));
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    // Nothing has to lead to a script, not even in later commits.
+    sample.write("capsella/later.sh", "");
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    // The first line of the script is compared too.
+    let again = run.replace("run.sh#L1-L3", "run.sh#L1-L2");
+    sample.write("capsella/run.sh", &format!("#!/bin/bash\n{again}\n{rest}"));
+    sample.commit("capsella");
+    sample.fails(&["run.sh:2: not an exact copy: L1 of the source differs at run.sh:2 "]);
+}
