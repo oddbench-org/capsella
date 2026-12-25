@@ -989,3 +989,37 @@ Rules for the marker:
    error](https://github.com/ClickHouse/ClickHouse/issues/127483).
 5. In a cloud client's folder a marker arrives with a delay and does not save
    from a simultaneous change. The app says so before an access change.
+
+### Storage
+
+On a phone the app connects to the cloud directly. A folder is supported only on
+a computer, so when the storage is chosen it says at once: "computers only" or
+"computers and phones".
+
+**The first set:**
+
+| Storage | Computer | Phone | Particulars |
+| --- | --- | --- | --- |
+| A local folder, a network drive, a folder of any sync program | Yes | No | The sync program decides when a file reaches the other devices |
+| WebDAV: Nextcloud, NAS | Yes | Yes | No need to register an app with the service |
+| S3: AWS, R2, MinIO and others | Yes | Yes | The same |
+| Backblaze B2 | Yes | Yes | The same code as for S3, with ready settings. [By default B2 keeps deleted files as old versions](https://www.backblaze.com/blog/backblaze-b2-lifecycle-rules/). With a rule that hides files by age the vault does not work: it will hide the live ones too |
+| Dropbox | Yes, as a folder too | Yes | Permission only for the [app folder](https://www.dropbox.com/developers/reference/devguide); the folder on the computer must lie inside it, otherwise the phone will not see it |
+| SFTP | Yes | Yes | Any server of your own with SSH will do. The server key is compared at the first connection and remembered. A command line on the server is not needed |
+
+**The expansion list.** No order is set. Each is added separately through the
+storage interface:
+
+| Storage | Through what | What is in the way or what to keep in mind |
+| --- | --- | --- |
+| Proton Drive | [The official SDK](https://github.com/ProtonDriveApps/sdk) or [the command-line tool](https://proton.me/blog/proton-drive-cli) | The SDK is not yet ready for third-party apps; Proton asks not to poll the service often |
+| Google Drive | OpenDAL | The `drive.file` permission [sees only the files of the app itself](https://developers.google.com/drive/about-auth); identical names are possible |
+| OneDrive | OpenDAL | Permission only for the [app folder](https://support.keepassium.com/kb/sync-onedrive/) |
+| iCloud Drive | Code in Swift | Apple devices only; iOS [does not download files by itself](https://developer.apple.com/library/prerelease/ios/documentation/General/Conceptual/iCloudDesignGuide/Chapters/DesigningForDocumentsIniCloud.html) |
+| pCloud, Koofr, Yandex Disk | OpenDAL | Not tested |
+| Box, MEGA | Our own code | Not tested |
+
+The owner manages the access to the storage, its trash and old versions of
+files. The app does not interfere with other services and gives no advice about
+them. This does not open the vault: a removed device will not read new entries,
+and the files it has erased will be put back by the others.
