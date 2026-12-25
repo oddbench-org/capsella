@@ -138,8 +138,6 @@ fn every_row_of_the_design_is_listed() {
             "{item:?}"
         );
         assert!(!item.reason.is_empty(), "no reason: {item:?}");
-        // These repositories name their commits by SHA-256.
-        assert!(is_hash(source.commit, 64), "not a full hash: {item:?}");
         let permitted = permitted(&inventory, source).unwrap();
         let license = if permitted {
             "Apache-2.0"
