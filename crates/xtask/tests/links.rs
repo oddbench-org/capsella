@@ -106,3 +106,16 @@ fn every_dead_link_is_listed() {
         assert!(errors.contains(expected), "{expected}: {errors}");
     }
 }
+
+/// The tree is inside this repository's `target/`, so git would find the outer
+/// checkout, which tracks nothing there.
+#[test]
+fn outside_checkout_is_an_error() {
+    let tree = Tree::new("no-checkout", &[("a.md", "[x](gone)\n")]);
+    fs::remove_dir_all(tree.0.join(".git")).expect("cannot remove .git");
+
+    let (code, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("git ls-files failed"), "{errors}");
+}
