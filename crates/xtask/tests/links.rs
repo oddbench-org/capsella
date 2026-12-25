@@ -401,3 +401,14 @@ fn more_than_one_root_is_a_usage_error() {
 
     assert_eq!(status.status.code(), Some(2));
 }
+
+#[test]
+fn no_dead_links() {
+    let output = command(env!("CARGO_BIN_EXE_capsella-xtask"))
+        .arg("links")
+        .output()
+        .expect("cannot run xtask");
+
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{errors}");
+}
