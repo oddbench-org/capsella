@@ -153,6 +153,49 @@ pub fn decisions(inventory: &str) -> Result<Vec<Item<'_>>, String> {
     Ok(items)
 }
 
+/// What was decided about changes in the sources: each commit with each path. An
+/// item is ``- <carried over or not needed>, `<commit>`: `<path>`, `<path>` ``,
+/// and its reason stands indented below. Nothing else may stand in the section.
+pub fn upstream(inventory: &str) -> Result<BTreeSet<(&str, &str)>, String> {
+    let mut decided = BTreeSet::new();
+    // The item that still waits for its reason.
+    let mut waiting = None;
+    for line in section(inventory, "Upstream changes")?.lines() {
+        let reason = line.strip_prefix("  ").map(str::trim);
+        if line.trim().is_empty() {
+            continue;
+        }
+        // An indented item would pass as a part of the reason above it.
+        if !decided.is_empty() && reason.is_some_and(|reason| !reason.starts_with('-')) {
+            waiting = None;
+            continue;
+        }
+        if let Some(item) = waiting {
+            return Err(format!("BORROWED.md: no reason: {item}"));
+        }
+        let (commit, paths) = change(line).ok_or_else(|| unclear(line))?;
+        decided.extend(paths.into_iter().map(|path| (commit, path)));
+        waiting = Some(line);
+    }
+    match waiting {
+        Some(item) => Err(format!("BORROWED.md: no reason: {item}")),
+        None => Ok(decided),
+    }
+}
+
+/// The commit and paths of one such item.
+fn change(line: &str) -> Option<(&str, Vec<&str>)> {
+    let item = line.strip_prefix("- ")?;
+    let (outcome, item) = item.split_once(", `")?;
+    let (commit, paths) = item.split_once("`: `")?;
+    let paths: Vec<&str> = paths.strip_suffix('`')?.split("`, `").collect();
+    let known = ["carried over", "not needed"].contains(&outcome);
+    let whole = paths
+        .iter()
+        .all(|path| !path.is_empty() && !path.contains('`'));
+    (known && whole && is_hash(commit, 64)).then_some((commit, paths))
+}
+
 /// Whether the owner of the file allowed its release under Apache-2.0.
 pub fn permitted(inventory: &str, source: &Source) -> Result<bool, String> {
     let item = format!("\n- `{} {}`: ", source.repository, source.path);

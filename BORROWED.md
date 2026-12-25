@@ -4,6 +4,24 @@ Code from other repositories: what is copied here, and what was decided about
 each source. A source is written as in the provenance line above a copy:
 `<repository> <path>#L<first>-L<last> at <commit>, <license>`.
 
+The last part, `Upstream changes`, says what was decided about later commits of
+the sources. `cargo xtask upstream` lists those that touch a file whose code is
+here or is to be taken, until each file of each commit has an item there:
+
+```
+- not needed, `<commit>`: `<path>`, `<path>`
+  The reason, indented by two spaces.
+```
+
+An item begins with `carried over` or `not needed`, names the whole hash of one
+commit of a source and the files it is about, and gives a reason. Nothing else
+may stand in that part.
+
+If code moved to another file, add an item for that file under `Decisions`, at
+the first commit that has the code there; later changes there are not listed
+otherwise. The same holds for a file that is split. That commit also needs a part
+under `Sources`.
+
 ## In this repository
 
 Each item names a file here and repeats every provenance line in it.
@@ -306,3 +324,5 @@ texts also go with every program that contains the lists.
   Made from `danielmiessler/SecLists Passwords/Common-Credentials/xato-net-10-million-passwords-1000000.txt at 2c7167351fd21706c6ea1cace7aef56d2b09361e, MIT`.
 - notice: `danielmiessler/SecLists LICENSE at 2c7167351fd21706c6ea1cace7aef56d2b09361e, MIT`
   SHA-256 `3dbdc93d5f8829de0941744841730a09c106d0732e5ae0e98ca1d77be7ded66c`.
+
+## Upstream changes
