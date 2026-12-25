@@ -1824,3 +1824,100 @@ These are goals for development, not measurements and not limits in the program.
 | Connecting a second device by QR code | up to 2 minutes, not counting installation and the cloud sign-in |
 | Search over 10,000 entries | up to 50 ms |
 | Memory of the iOS autofill module | up to 60 MB with 10,000 entries, without counting Argon2id; the usual unlock in the module is by biometrics |
+
+## Order of work
+
+These are eleven subprojects. Each has its own plan, and the subprojects from
+the 2nd on also have their own short description before the start. The first
+plan covers only the core and the command line.
+
+| No. | Subproject | Done when |
+| --- | --- | --- |
+| 1 | Core and command line | Two computers share a vault through a folder; all recovery scenarios pass except "Forgot password" by biometrics and the transfer of attachments; the format of attachments and members is checked by vectors; there is import from Bitwarden and KDBX, export to KDBX and JSON |
+| 2 | Agent and app for macOS and Linux | Everyday work without the command line, biometrics, all settings in the app |
+| 3 | Extension for Chrome and Firefox | Login and saving of a new password on sites; click substitution and foreign domains are checked |
+| 4 | Network storage | WebDAV, S3, B2, Dropbox and SFTP pass the same test suite as the folder; a new storage is added without changes to the rest of the code |
+| 5 | Android | Autofill in the browser and apps; direct connection to the storage from item 4 |
+| 6 | Windows | The same as in items 2 and 3 |
+| 7 | iOS and AutoFill on macOS | Autofill in Safari and apps within the memory limits of the module; direct connection to the storage from item 4 |
+| 8 | Passkeys | Creation and sign-in on all platforms where there is a system interface; transfer through CXF |
+| 9 | Attachments | Add, open, replace and delete a file on all platforms |
+| 10 | Sharing | Two people work with one vault; an excluded member does not read new data |
+| 11 | Witness | Described separately |
+
+- Subproject 2 rests on 1. Subprojects 3 and 4 rest on 2, and 5 rests on 4.
+  Subproject 6 needs 2, 3 and 4, subproject 7 needs 2, 4 and 5. Subprojects 8, 9
+  and 10 come after all the platforms.
+- Before the specification there is a short trial of YubiKey: whether it gives
+  one and the same secret after verifying the owner on macOS, Linux, Windows,
+  iPhone and Android. Before the format freeze a second one: whether a vault of
+  10,000 entries opens within the memory limits of the autofill module and
+  whether it manages to send an edit.
+- The outside review of the format starts after subproject 1, while it is still
+  cheap to change. So members and attachments enter the format at once.
+- The format is frozen after this review and before daily use. If the review is
+  delayed, every change of the format comes with a transfer of the vault.
+- After subproject 3 the manager is tried in daily work, in parallel with a
+  proven one.
+- Storage from the expansion list is added one at a time at any time after
+  subproject 4. Google Drive and OneDrive appear before the public release.
+
+### For the future
+
+- **GPUI Kit.** Compare with Slint anew when GPUI reaches version 1.0 or if
+  Slint cannot do something.
+- **Linked sites.** A ready list of sites with one login, for example Apple and
+  iCloud. For now several addresses are added to an entry.
+- **Connection over a local network.** Two computers find each other by
+  themselves. The check is the same: six digits and the password. The storage
+  sign-in will not have to be entered on the new one. It does not work in every
+  network, so connection through the storage stays.
+- **Messages from Nextcloud.** If the [Client
+  Push](https://github.com/nextcloud/notify_push) app is installed on the
+  server, it reports changed files by itself, and the timer can run less often.
+
+### Contents of the first subproject
+
+1. The format specification, including members, attachments, the local copy and
+   the full copy as one file. Together with it, a protocol model.
+2. `crypto`, `format`, `format-ref` and common vectors. Post-quantum algorithms
+   at once.
+3. `model` with merging, `settings`, several vaults.
+4. `store` and sync through a folder.
+5. `vault`: unlock methods, access change, confirmation, recovery; YubiKey on
+   macOS and Linux.
+6. Command line: entries, trash, history, conflicts, password generator, TOTP,
+   settings, access and devices, vault check, import and export.
+
+In this subproject there is no separate agent yet: the command line opens the
+vault through `vault` for the time of one command. The device secret is in the
+OS keystore, and in subproject 2 it moves under the protection of the Secure
+Enclave or TPM. Confirmation by a YubiKey touch already works, biometrics appear
+in subproject 2.
+
+## Decisions
+
+### Main principles
+
+- Our own product and our own format. Code is taken from oddbench-org projects
+  after checking that it is current. A shared core comes later.
+- On a new device an existing device or two of the three things are needed: the
+  password, a YubiKey, the recovery sheet. One is never enough.
+- The owner sets up a YubiKey and a recovery sheet if they wish. Without them
+  the loss of all devices cannot be fixed, and the app says so plainly.
+- Confirmation is turned on for any entry.
+- Post-quantum protection from the first version.
+- The format is designed for sharing and attachments from the start.
+- The desktop interface: Slint. GPUI Kit is put off for the future.
+- On a phone a direct connection to the cloud. A folder only on a computer. Any
+  storage is connected through one interface.
+- The behavior of the app is configurable, but only what is changed often is in
+  view. Without need the app does not ask and does not remind.
+- Development in small parts: many commits and merge requests.
+- The app does not interfere with the work of other services: the owner manages
+  the access to the storage.
+- On Linux outside the browser, copying and input emulation are enough.
+
+The project name is Capsella, "small box" in Latin. It is part of the domain for
+YubiKey, of key labels and of crate names. If the product is ever renamed, the
+domain and the labels stay the same.
