@@ -13,13 +13,7 @@ fn failed_flushes_are_counted() {
     let dir = format!("{}/failed_flushes", env!("CARGO_TARGET_TMPDIR"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir).unwrap();
-    // A folder that cannot be flushed.
-    let devices = if cfg!(target_vendor = "apple") {
-        "/home"
-    } else {
-        "/dev/fd"
-    };
-    let (disk, devices) = (Arc::new(RealDisk::new(&dir)), RealDisk::new(devices));
+    let disk = Arc::new(RealDisk::new(&dir));
     disk.create("f", b"1").unwrap();
     disk.sync("f").unwrap();
     disk.sync_dir("").unwrap();
@@ -38,18 +32,18 @@ fn failed_flushes_are_counted() {
     #[cfg(target_vendor = "apple")]
     RealDisk::new("/dev").sync_dir("").unwrap();
     assert_eq!(disk.failed_flushes(), 0);
-    devices.sync_dir("").unwrap_err();
-    assert_eq!(disk.failed_flushes(), 1);
-    devices.sync_dir("").unwrap_err();
-    assert_eq!(disk.failed_flushes(), 2);
-    // What was written before one of them may be lost, what comes after is not.
-    none_failed_since(&disk, 1).unwrap_err();
-    none_failed_since(&disk, 2).unwrap();
+    // A folder and a file that cannot be flushed. macOS has none that is always
+    // there, so its flushes have a test in `real.rs`.
     #[cfg(target_os = "linux")]
     {
-        // The name of this thread is a file that cannot be flushed.
+        RealDisk::new("/dev/fd").sync_dir("").unwrap_err();
+        assert_eq!(disk.failed_flushes(), 1);
+        // The name of this thread.
         RealDisk::new("/proc/self").sync("comm").unwrap_err();
-        assert_eq!(disk.failed_flushes(), 3);
+        assert_eq!(disk.failed_flushes(), 2);
+        // What was written before one of them may be lost, what comes after is not.
+        none_failed_since(&disk, 1).unwrap_err();
     }
+    none_failed_since(&disk, disk.failed_flushes()).unwrap();
     fs::remove_dir_all(&dir).unwrap();
 }

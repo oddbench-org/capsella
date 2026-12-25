@@ -525,8 +525,25 @@ mod tests {
         drop(copy);
     }
 
-    /// Not the count of the program: what other tests store would be refused.
-    /// That one has a test in a program of its own, `tests/failed_flushes.rs`.
+    /// Every failure is in the count that everybody asks for. It goes for the whole
+    /// program, so no other test here may ask whether something has failed.
+    #[test]
+    fn failed_flush_is_in_the_count_of_the_program() {
+        let disk = Arc::new(RealDisk::new(""));
+        let before = disk.failed_flushes();
+        FLUSHES.count(|| Err(ErrorKind::Other.into())).unwrap_err();
+        assert_eq!(disk.failed_flushes(), before + 1);
+        crate::none_failed_since(&disk, before).unwrap_err();
+        // A real one, too.
+        #[cfg(unix)]
+        {
+            let null = File::open("/dev/null").unwrap();
+            FLUSHES.flush(&null).unwrap_err();
+            assert_eq!(disk.failed_flushes(), before + 2);
+        }
+    }
+
+    /// A count of its own, because of the test before.
     #[test]
     fn count_waits_for_flushes_that_can_still_fail() {
         let flushes = Flushes::new();
