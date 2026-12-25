@@ -57,6 +57,21 @@ fn copies_are_compared_on_every_merge_request() {
     every_source_is_cloned(&job);
 }
 
+/// Windows flushes, renames and locks by other code than the rest, so a check that
+/// it compiles is not enough for the disk.
+#[test]
+fn disk_is_tested_on_windows() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/ci.yml");
+    let text = std::fs::read_to_string(path).expect("cannot read ci.yml");
+    let (_, job) = text.split_once("\n  windows:\n").expect("no job");
+    let mut job = job.lines().take_while(|line| line.starts_with("    "));
+    assert!(
+        job.clone()
+            .any(|line| line == "    runs-on: windows-latest")
+    );
+    assert!(job.any(|line| line == "      - run: cargo test -p capsella-disk --locked"));
+}
+
 /// The job clones every repository that `BORROWED.md` has a commit of.
 fn every_source_is_cloned(job: &[&str]) {
     let clones = job
