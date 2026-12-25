@@ -36,5 +36,11 @@ fn failed_flushes_are_counted() {
     // What was written before one of them may be lost, what comes after is not.
     none_failed_since(&disk, 1).unwrap_err();
     none_failed_since(&disk, 2).unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        // The name of this thread is a file that cannot be flushed.
+        RealDisk::new("/proc/self").sync("comm").unwrap_err();
+        assert_eq!(disk.failed_flushes(), 3);
+    }
     fs::remove_dir_all(&dir).unwrap();
 }
