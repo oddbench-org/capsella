@@ -23,6 +23,90 @@ fn both_disks_behave_alike() {
     check(&Arc::new(TestDisk::new()), false);
 }
 
+/// Does the operation with this number and gives the answer as text.
+#[cfg(unix)]
+fn answer(
+    disk: &dyn Disk,
+    number: usize,
+    [path, to]: [&str; 2],
+    at: u64,
+    len: usize,
+) -> Result<String, ErrorKind> {
+    fn text<T: std::fmt::Debug>(result: io::Result<T>) -> Result<String, ErrorKind> {
+        let text = result.map(|found| format!("{found:?}"));
+        text.map_err(|error| error.kind())
+    }
+    let bytes = &b"abcdef"[..len];
+    match number {
+        0 => text(disk.rename(path, to)),
+        1 => text(disk.rename_new(path, to)),
+        2 => text(disk.remove_file(path)),
+        3 => text(disk.read(path, at)),
+        4 => text(disk.read_at(path, at, len)),
+        5 => text(disk.len(path)),
+        6 => text(disk.list(path).map(|mut names| {
+            names.sort_by(|a, b| a.0.cmp(&b.0));
+            names
+        })),
+        7 => text(disk.create_dir(path)),
+        8 => text(disk.create(path, bytes)),
+        9 => text(disk.write_at(path, at, bytes)),
+        10 => text(disk.set_len(path, at)),
+        11 => text(disk.sync(path)),
+        12 => text(disk.sync_dir(path)),
+        _ => text(disk.lock(path).map(drop)),
+    }
+}
+
+/// Also where no caller should get to, as in a path that goes through a file.
+#[cfg(unix)]
+#[test]
+fn both_disks_answer_alike_to_anything() {
+    const PATHS: [&str; 10] = [
+        "", "a", "b", "a/a", "a/b", "b/a", "a/a/a", "a/a/b", "a/", "a/../b",
+    ];
+    for seed in 1..=200_u64 {
+        let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut below = |limit: usize| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random >> 16) as usize % limit
+        };
+        let dir = common::TempDir::new();
+        let (real, test) = (capsella_disk::RealDisk::new(dir.path()), TestDisk::new());
+        let mut before = Vec::new();
+        for _ in 0..60 {
+            let (number, at, len) = (below(14), below(9) as u64, below(7));
+            let paths = [PATHS[below(PATHS.len())], PATHS[below(PATHS.len())]];
+            let [path, to] = paths;
+            let is_dir = |path| real.list(path).is_ok();
+            let is_wrong = |path| real.sync_dir(path).is_err() && real.sync(path).is_err();
+            let is_inside = |a: &str, b: &str| b.is_empty() || a.starts_with(&format!("{b}/"));
+            // Each system has an answer of its own to these, or another reason.
+            let (is_skipped, is_vague) = match number {
+                // In memory no folder takes the place of an empty one.
+                0 | 1 => (
+                    path.is_empty() || path == to || (is_dir(path) && is_dir(to)),
+                    is_inside(to, path)
+                        || (number == 0 && is_inside(path, to))
+                        || (is_wrong(path) && is_wrong(to)),
+                ),
+                2 => (false, is_dir(path)),
+                _ => (false, false),
+            };
+            if is_skipped {
+                continue;
+            }
+            let [real, test] =
+                [&real as &dyn Disk, &test].map(|disk| answer(disk, number, paths, at, len));
+            before.push(format!("{number} {paths:?} {at} {len}: {real:?}"));
+            let is_alike = real == test || (is_vague && real.is_err() && test.is_err());
+            assert!(is_alike, "{seed}: {before:#?}, but in memory {test:?}");
+        }
+    }
+}
+
 /// Every operation that a fault can hit. Each would work on [`with_files`].
 type Change = fn(&TestDisk) -> io::Result<()>;
 const CHANGES: [(&str, Change); 10] = [
@@ -410,6 +494,37 @@ fn power_loss_leaves_no_name_twice() {
         disk.sync_dir("").unwrap();
     });
     assert_eq!(left, [files(&[("f", "1234")])].into());
+}
+
+/// Not every file system of Windows lets it take the place of an empty one.
+#[test]
+fn folder_replaces_nothing() {
+    let disk = with_files();
+    disk.create_dir("e").unwrap();
+    assert_eq!(kind(disk.rename("d", "e")), ErrorKind::IsADirectory);
+    assert_eq!(kind(disk.rename("d", "f")), ErrorKind::NotADirectory);
+    assert_eq!(disk.list("").unwrap().len(), 4);
+}
+
+#[test]
+fn where_case_is_ignored_any_case_names_the_file() {
+    let acts: [(Unsynced, &[&str]); 5] = [
+        (|disk| disk.remove_file("F").unwrap(), &["g"]),
+        (|disk| disk.rename("F", "h").unwrap(), &["g", "h"]),
+        (|disk| disk.rename("F", "D/h").unwrap(), &["d/h", "g"]),
+        (|disk| disk.rename_new("F", "h").unwrap(), &["g", "h"]),
+        (|disk| disk.rename_new("F", "D/h").unwrap(), &["d/h", "g"]),
+    ];
+    for (act, expected) in acts {
+        let disk = fill(TestDisk::ignoring_case());
+        act(&disk);
+        let left = disk.files().into_iter().map(|(path, _)| path);
+        assert_eq!(left.collect::<Vec<_>>(), expected);
+    }
+    // On the usual disk that is another file.
+    let disk = with_files();
+    disk.create("F", b"").unwrap();
+    assert_eq!(disk.read("f", 9).unwrap(), b"1234");
 }
 
 // From oddbench-org/clatra crates/storage/src/testing.rs#L1-L971 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.

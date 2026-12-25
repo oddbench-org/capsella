@@ -132,6 +132,8 @@ enum Change {
 impl Change {
     fn apply(&self, content: &mut Vec<u8>) {
         match self {
+            // Does not even make the file longer.
+            Change::Write(_, bytes) if bytes.is_empty() => {}
             Change::Write(offset, bytes) => {
                 let end = offset + bytes.len();
                 if content.len() < end {
@@ -449,9 +451,41 @@ impl State {
 
     /// The directory a path lies in, and the last name.
     fn place(&self, path: &str) -> io::Result<(usize, String)> {
-        components(path)?;
+        if components(path)?.is_empty() {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
         Ok((self.directory(dir)?, name.to_string()))
+    }
+
+    /// What gets a new name, and what is there under that name already.
+    fn renamed(&self, from: &str, to: &str) -> io::Result<(usize, Option<usize>)> {
+        let there = match self.find(to) {
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            found => Some(found?),
+        };
+        let node = self.find(from)?;
+        // No directory goes into itself.
+        let mut around = to.match_indices('/').map(|(at, _)| self.find(&to[..at]));
+        if node == 0 || around.any(|dir| dir.is_ok_and(|dir| dir == node)) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        Ok((node, there))
+    }
+
+    /// The change that takes this node to another name, in the same directory or not.
+    fn moved(
+        &self,
+        node: usize,
+        from: &str,
+        (new_dir, new): (usize, String),
+    ) -> io::Result<Vec<(usize, Naming)>> {
+        let (old_dir, old) = self.place(from)?;
+        let (gone, put) = ((old, None), (new, Some(node)));
+        if old_dir == new_dir {
+            return Ok(vec![(new_dir, vec![gone, put])]);
+        }
+        Ok(vec![(new_dir, vec![put]), (old_dir, vec![gone])])
     }
 
     fn add(&mut self, path: &str, node: Node) -> io::Result<()> {
@@ -582,6 +616,9 @@ impl Disk for TestDisk {
 
     fn read_at(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
         self.content_of(path, |content| {
+            if len == 0 {
+                return Ok(&[]);
+            }
             let rest = usize::try_from(offset).ok().and_then(|o| content.get(o..));
             let found = rest.and_then(|r| r.get(..len));
             Ok(found.ok_or(ErrorKind::UnexpectedEof)?)
@@ -636,28 +673,22 @@ impl Disk for TestDisk {
 
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         self.rename_nodes(true, |state| {
-            let node = state.find(from)?;
+            let (node, there) = state.renamed(from, to)?;
             // Not the node itself under its name in another case.
-            if state
-                .find(to)
-                .is_ok_and(|to| to != node && state.is_dir(to))
-            {
+            let replaced = there.filter(|there| *there != node);
+            if replaced.is_some_and(|there| state.is_dir(there)) {
+                // Not even an empty one: not every file system of Windows can.
                 return Err(ErrorKind::IsADirectory.into());
             }
-            let ((old_dir, old), (new_dir, new)) = (state.place(from)?, state.place(to)?);
-            let old = state.key(old_dir, &old);
-            // What is replaced can have its name in another case.
-            let replaced = state.key(new_dir, &new);
-            // It keeps that name, as on APFS. A file renamed to its own name
-            // gets the case asked for.
-            let is_other = state.find(to).is_ok_and(|to| to != node);
-            let name = if is_other { replaced.clone() } else { new };
-            let mut put = vec![(replaced, None), (name, Some(node))];
-            if old_dir == new_dir {
-                put.insert(0, (old, None));
-                return Ok(vec![(old_dir, put)]);
+            if replaced.is_some() && state.is_dir(node) {
+                return Err(ErrorKind::NotADirectory.into());
             }
-            Ok(vec![(new_dir, put), (old_dir, vec![(old, None)])])
+            let (dir, mut name) = state.place(to)?;
+            if replaced.is_some() {
+                // The name stays in the case it had, as on APFS.
+                name = state.key(dir, &name);
+            }
+            state.moved(node, from, (dir, name))
         })
     }
 
@@ -667,19 +698,11 @@ impl Disk for TestDisk {
             self.create(&path, &content)?;
         }
         self.rename_nodes(true, |state| {
-            let node = state.find(from)?;
-            if state.find(to).is_ok() {
+            let (node, there) = state.renamed(from, to)?;
+            if there.is_some() {
                 return Err(ErrorKind::AlreadyExists.into());
             }
-            let ((old_dir, old), (new_dir, new)) = (state.place(from)?, state.place(to)?);
-            let gone = (state.key(old_dir, &old), None);
-            if old_dir == new_dir {
-                return Ok(vec![(old_dir, vec![gone, (new, Some(node))])]);
-            }
-            Ok(vec![
-                (new_dir, vec![(new, Some(node))]),
-                (old_dir, vec![gone]),
-            ])
+            state.moved(node, from, state.place(to)?)
         })
     }
 
@@ -689,7 +712,7 @@ impl Disk for TestDisk {
                 return Err(ErrorKind::IsADirectory.into());
             }
             let (dir, name) = state.place(path)?;
-            Ok(vec![(dir, vec![(state.key(dir, &name), None)])])
+            Ok(vec![(dir, vec![(name, None)])])
         })
     }
 
