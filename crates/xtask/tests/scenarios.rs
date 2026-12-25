@@ -222,3 +222,15 @@ fn unfinished_literal_fails() {
         "{errors}"
     );
 }
+
+#[test]
+fn build_output_is_not_scanned() {
+    let tree = Tree::new("target", "### deep_one\n", "");
+    let mark = |name| format!("// scenario: {name}\n#[test]\nfn a() {{}}\n");
+    tree.write("crates/sample/src/a/b/c.rs", &mark("deep_one"));
+    tree.write("crates/sample/target/debug/gen.rs", &mark("generated"));
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(0), "{errors}");
+}
