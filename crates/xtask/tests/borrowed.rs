@@ -1,0 +1,421 @@
+//! `cargo xtask borrowed`, checked through the built binary on repositories
+//! made for each test.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+/// The borrowed lines of a sample. The rest of their file is in `source_text`.
+const CODE: &str = "pub fn uint(value: u64) -> [u8; 8] {\n    value.to_be_bytes()\n}\n";
+
+/// A command that knows neither the settings of the developer nor the
+/// repository around the tests.
+fn command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    for role in ["AUTHOR", "COMMITTER"] {
+        command.env(format!("GIT_{role}_NAME"), "Sample");
+        command.env(format!("GIT_{role}_EMAIL"), "sample@example.com");
+    }
+    command
+}
+
+/// A folder with this repository, `capsella`, and its sources side by side,
+/// removed when dropped.
+struct Sample(PathBuf);
+
+impl Sample {
+    /// Lines 3 to 5 of a file of `clatra` are here, listed and connected.
+    fn new(name: &str) -> Sample {
+        let folder = format!("borrowed-{}-{name}", std::process::id());
+        let sample = Sample(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(folder));
+        fs::create_dir(&sample.0).expect("cannot create the sample");
+        sample.write("clatra/crates/core/src/cbor.rs", &source_text());
+        sample.commit("clatra");
+
+        let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+        sample.write("capsella/crates/format/Cargo.toml", "");
+        sample.write("capsella/crates/format/src/lib.rs", "");
+        sample.write(CBOR, &format!("{line}\n{CODE}"));
+        sample.list(&[("crates/format/src/cbor.rs", &line)]);
+        sample.commit("capsella");
+        sample.write("capsella/crates/format/src/lib.rs", "mod cbor;\n");
+        sample.commit("capsella");
+        sample
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let path = self.0.join(file);
+        fs::create_dir_all(path.parent().expect("no parent")).expect("cannot create a folder");
+        fs::write(path, text).expect("cannot write a file");
+    }
+
+    fn read(&self, file: &str) -> String {
+        fs::read_to_string(self.0.join(file)).expect("cannot read a file")
+    }
+
+    /// The output of git, which must succeed.
+    fn git(&self, repository: &str, args: &[&str]) -> String {
+        let mut git = command("git");
+        git.arg("-C").arg(self.0.join(repository)).args(args);
+        let output = git.stderr(Stdio::inherit()).output();
+        let output = output.expect("cannot run git");
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8(output.stdout).expect("not UTF-8")
+    }
+
+    /// Commits everything that is in the folder of the repository.
+    fn commit(&self, repository: &str) {
+        if !self.0.join(repository).join(".git").exists() {
+            let init = ["init", "--quiet", "--template=", "--object-format=sha256"];
+            self.git(repository, &init);
+        }
+        self.git(repository, &["add", "--all"]);
+        self.git(repository, &["commit", "--quiet", "--message=Sample"]);
+    }
+
+    /// The provenance line for `<project> <path>#L<first>-L<last>` as it is now.
+    fn line(&self, source: &str) -> String {
+        let project = source.split(' ').next().unwrap_or_default();
+        let commit = self.git(project, &["rev-parse", "HEAD"]);
+        let commit = commit.trim();
+        format!("// From oddbench-org/{source} at {commit}, Apache-2.0.")
+    }
+
+    /// Writes a `BORROWED.md` that lists these files, each with its provenance line.
+    fn list(&self, copies: &[(&str, &str)]) {
+        let copies = copies.iter().map(|(file, line)| {
+            let line = line.replace('\n', "`\n  `");
+            format!("- `{file}`: a sample.\n\n  `{line}`\n\n")
+        });
+        let copies: String = copies.collect();
+        let mut folders = String::new();
+        for (project, rows) in FOLDERS {
+            if !self.0.join(project).exists() {
+                continue;
+            }
+            let commit = self.git(project, &["rev-parse", "HEAD"]);
+            let commit = commit.trim();
+            folders += &format!("### `oddbench-org/{project}` at `{commit}`\n\n");
+            for (folder, license) in rows {
+                folders += &format!("| `{folder}` | {license} | 1 | 0 | 0 |\n");
+            }
+        }
+        let text = format!(
+            "# Borrowed code\n\n## In this repository\n\n{copies}\
+             ## Permissions\n\n- `oddbench-org/clatra crates/cli/src/keys.rs`: a sample.\n\n\
+             ## Sources\n\n{folders}\n\
+             ## Decisions\n\nEach item is a decision.\n\n### 1. Sample\n"
+        );
+        self.write("capsella/BORROWED.md", &text);
+    }
+
+    /// Runs the command; returns its exit code and stderr.
+    fn run(&self) -> (Option<i32>, String) {
+        let output = command(env!("CARGO_BIN_EXE_capsella-xtask"))
+            .arg("borrowed")
+            .arg(self.0.join("capsella"))
+            .output()
+            .expect("cannot run xtask");
+        let errors = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.code(), errors)
+    }
+
+    /// Asserts that the check fails and says each of these.
+    fn fails(&self, expected: &[&str]) {
+        let (code, errors) = self.run();
+        assert_eq!(code, Some(1), "{errors}");
+        for expected in expected {
+            assert!(errors.contains(expected), "{expected}: {errors}");
+        }
+    }
+}
+
+impl Drop for Sample {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The borrowed file.
+const CBOR: &str = "capsella/crates/format/src/cbor.rs";
+
+/// Folders of the sources, with their licenses.
+const FOLDERS: [(&str, &[(&str, &str)]); 3] = [
+    (
+        "clatra",
+        &[
+            ("crates/cli", "GPL-3.0-only"),
+            ("crates/core", "Apache-2.0"),
+            ("crates/core/src/words", "MIT"),
+            ("crates/manifest-sim", "GPL-3.0-only"),
+            ("crates/xtask", "GPL-3.0-only"),
+            ("deny.toml", "GPL-3.0-only"),
+            ("tools/check-vectors", "GPL-3.0-only"),
+            ("vectors", "GPL-3.0-only"),
+        ],
+    ),
+    ("hikae", &[("crates/wire", "Apache-2.0")]),
+    ("kamori", &[("apps/cloud-server", "AGPL-3.0-only")]),
+];
+
+/// The file that the code comes from.
+fn source_text() -> String {
+    format!("//! Numbers.\n\n{CODE}\nfn other() {{}}\n")
+}
+
+#[test]
+fn file_without_record_fails() {
+    let sample = Sample::new("file-without-record");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    sample.list(&[]);
+    sample.fails(&["crates/format/src/cbor.rs:1: not in BORROWED.md: // From oddbench-org/clatra"]);
+}
+
+/// Only a comment is a record, and a script has comments of its own kind.
+#[test]
+fn only_a_comment_is_a_provenance_line() {
+    let sample = Sample::new("comment");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let texts = format!("const A: &str = \"\n{line}\n\";\nconst B: &str = r#\"\n{line}\n\"#;\n");
+    sample.write("capsella/crates/format/tests/texts.rs", &texts);
+    sample.git("capsella", &["add", "--all"]);
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    let script = format!("#!/bin/sh\n{}\n", line.replace("//", "#"));
+    sample.write("capsella/run.sh", &script);
+    sample.git("capsella", &["add", "--all"]);
+    sample.fails(&["run.sh:2: not in BORROWED.md: # From oddbench-org/clatra"]);
+}
+
+/// A line that is almost right would otherwise hide what is borrowed.
+#[test]
+fn misspelled_provenance_line_is_reported() {
+    let sample = Sample::new("misspelled");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let hash = "8d57c5c6585958989fffb759b589395dbf51f9bd";
+    let long = format!("{hash}8d57c5c6585958989fffb759");
+    let wrong = [
+        line.replace("// From", "//From"),
+        line.replace("// From", "/// From"),
+        line.replace("// From", "// from"),
+        line.replace("// From", "// Form"),
+        line.replace("// From ", "// "),
+        line.replace("oddbench-org/", ""),
+        line.replace("#L3-L5", ""),
+        line.replace("#L3-L5", "#L3"),
+        line.replace(" at ", " @ "),
+        line.trim_end_matches('.').to_string(),
+        line.replace(", Apache-2.0", ""),
+        format!("/* {} */", line.trim_start_matches("// ")),
+        line.replace("oddbench-org/", "https://github.com/oddbench-org/"),
+        "// From https://github.com/oddbench-org/clatra/blob/main/cbor.rs".to_string(),
+        format!("// Source: https://github.com/oddbench-org/clatra/blob/{long}/cbor.rs#L1-L229"),
+        format!("// From clatra crates/core/src/cbor.rs at {long}, Apache-2.0."),
+        format!("// From RustCrypto/AEADs chacha20poly1305/src/lib.rs at {hash}, MIT."),
+    ];
+    let fine = [
+        "// The order comes from clatra.",
+        "// See https://github.com/oddbench-org/clatra for the reason.",
+        "// Kept until oddbench-org/capsella has a release.",
+        "// The order is from RFC 8949, section 4.2.1.",
+        "const TEXT: &str = \"// From oddbench-org/clatra\";",
+    ];
+    let text = [&wrong[..], &fine.map(String::from)[..]]
+        .concat()
+        .join("\n");
+    sample.write("capsella/crates/format/src/wrong.rs", &text);
+    sample.git("capsella", &["add", "--all"]);
+
+    let (code, errors) = sample.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for (at, line) in wrong.iter().enumerate() {
+        let place = format!(
+            "wrong.rs:{}: names a source, but not as in AGENTS.md",
+            at + 1
+        );
+        assert!(errors.contains(&place), "{line}: {errors}");
+    }
+    let found = errors.matches("wrong.rs:").count();
+    assert_eq!(found, wrong.len(), "{errors}");
+}
+
+/// In other files a comment begins with a word such as `#`. A command or a
+/// setting may name a source.
+#[test]
+fn only_comments_count_in_other_files() {
+    let sample = Sample::new("other-files");
+    sample.write(
+        "capsella/sources.yml",
+        "repository: oddbench-org/clatra\nrun: gh api \"repos/oddbench-org/clatra/commits\"\n\
+         url: https://github.com/oddbench-org/clatra\n",
+    );
+    sample.git("capsella", &["add", "--all"]);
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    let wrong = [
+        "#From oddbench-org/clatra a.sh",
+        "set -eu # from oddbench-org/clatra a.sh",
+        "  // From oddbench-org/clatra a.ts",
+        "/* From oddbench-org/clatra a.css */",
+        "<!-- From oddbench-org/clatra a.html -->",
+    ];
+    sample.write("capsella/other.txt", &wrong.join("\n"));
+    sample.git("capsella", &["add", "--all"]);
+    for number in 1..=wrong.len() {
+        sample.fails(&[&format!("other.txt:{number}: names a source, but not as")]);
+    }
+}
+
+#[test]
+fn record_without_file_fails() {
+    let sample = Sample::new("record-without-file");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let other = sample.line("clatra crates/core/src/cbor.rs#L7-L7");
+    let both = format!("{line}\n{other}");
+    let file = "crates/format/src/cbor.rs";
+    sample.list(&[(file, &both), ("crates/format/src/gone.rs", &line)]);
+    sample.fails(&[
+        "BORROWED.md: `crates/format/src/cbor.rs` has no line // From oddbench-org/clatra crates/core/src/cbor.rs#L7-L7",
+        "BORROWED.md: `crates/format/src/gone.rs` has no line // From",
+    ]);
+
+    sample.list(&[(file, &line), ("crates/a.rs", "")]);
+    sample.fails(&["BORROWED.md: no provenance line for `crates/a.rs`"]);
+    let short = "// From oddbench-org/clatra crates/core/src/cbor.rs";
+    sample.list(&[(file, &format!("{line}\n{short}"))]);
+    sample.fails(&[&format!("BORROWED.md: unclear:   `{short}`")]);
+}
+
+#[test]
+fn item_above_the_first_heading_fails() {
+    let sample = Sample::new("above-heading");
+    let inventory = sample.read("capsella/BORROWED.md");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let source = line.trim_start_matches("// From ").trim_end_matches('.');
+    for mark in ["-", "*", "+", "1.", "  -", "", ">", "|"] {
+        let item = format!("{mark} take, for `format`: `{source}`");
+        let text = inventory.replace("### 1. Sample", &format!("{item}\n\n### 1. Sample"));
+        sample.write("capsella/BORROWED.md", &text);
+        sample.fails(&[&format!("BORROWED.md: unclear: {item}")]);
+    }
+    let hash = "8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1";
+    let item = format!("* take, for `format`: clatra crates/core/src/cbor.rs at {hash}");
+    let text = inventory.replace("### 1. Sample", &format!("{item}\n\n### 1. Sample"));
+    sample.write("capsella/BORROWED.md", &text);
+    sample.fails(&[&format!("BORROWED.md: unclear: {item}")]);
+    let text = inventory.replace("### 1. Sample", "- take: clatra cbor.rs\n\n### 1. Sample");
+    sample.write("capsella/BORROWED.md", &text);
+    sample.fails(&["BORROWED.md: unclear: - take: clatra cbor.rs"]);
+}
+
+#[test]
+fn license_follows_the_folder() {
+    const APACHE: &str = "Apache-2.0";
+    const GPL: &str = "GPL-3.0-only";
+    const AGPL: &str = "AGPL-3.0-only";
+    let sample = Sample::new("license");
+    sample.write("kamori/README.md", "");
+    sample.commit("kamori");
+    let mut copies = Vec::new();
+    // A source, the folder it goes to, the license in the provenance line, and
+    // whether the code may stand there under it.
+    let cases = [
+        ("clatra crates/core/src/a.rs", "crates/format", APACHE, true),
+        ("clatra crates/core/src/a.rs", "crates/cli", APACHE, true),
+        ("clatra crates/core/src/a.rs", "crates/format", GPL, false),
+        ("clatra crates/cli/src/a.rs", "crates/cli", GPL, true),
+        ("clatra crates/cli/src/a.rs", "crates/xtask", GPL, true),
+        ("clatra crates/cli/src/a.rs", "crates/client", GPL, false),
+        ("clatra crates/cli/src/a.rs", "crates/format", GPL, false),
+        ("clatra crates/cli/src/a.rs", "crates/format", APACHE, false),
+        (
+            "clatra crates/manifest-sim/a.rs",
+            "crates/format",
+            APACHE,
+            false,
+        ),
+        (
+            "clatra crates/xtask/src/a.rs",
+            "crates/format",
+            APACHE,
+            false,
+        ),
+        ("clatra tools/check-vectors/a.rs", "tools", GPL, false),
+        ("clatra vectors/v1/a.json", "crates/crypto", APACHE, false),
+        ("clatra deny.toml", "crates/format", APACHE, false),
+        (
+            "clatra crates/cli/src/keys.rs",
+            "crates/platform",
+            APACHE,
+            true,
+        ),
+        (
+            "clatra crates/cli/src/keys.rs",
+            "crates/platform",
+            GPL,
+            false,
+        ),
+        ("clatra crates/cli/src/keys.rs", "crates/cli", GPL, true),
+        (
+            "clatra crates/core/src/words/english.txt",
+            "crates/format",
+            APACHE,
+            false,
+        ),
+        ("clatra crates/unlisted/a.rs", "crates/cli", APACHE, false),
+        ("clatra crates/corelib/a.rs", "crates/cli", APACHE, false),
+        ("kamori apps/cloud-server/a.rs", "crates/cli", AGPL, false),
+        ("kamori apps/cloud-server/a.rs", "crates/cli", GPL, false),
+        ("kamori apps/web-frontend/a.ts", "crates/cli", AGPL, false),
+        (
+            "kamori apps/kamori-desktop/a.rs",
+            "crates/cli",
+            APACHE,
+            false,
+        ),
+    ];
+    for (at, (source, folder, license, _)) in cases.iter().enumerate() {
+        let file = format!("{folder}/src/case{at}.rs");
+        let line = sample.line(&format!("{source}#L1-L1"));
+        let line = line.replace(APACHE, license);
+        let note =
+            "// The source says GPL-3.0-only; its owner allowed Apache-2.0, see BORROWED.md.";
+        sample.write(&format!("capsella/{file}"), &format!("{line}\n{note}\n"));
+        copies.push((file, line));
+    }
+    let listed: Vec<_> = copies
+        .iter()
+        .map(|(f, l)| (f.as_str(), l.as_str()))
+        .collect();
+    sample.list(&listed);
+    sample.git("capsella", &["add", "--all"]);
+
+    let (_, errors) = sample.run();
+
+    for ((file, line), (.., may)) in copies.iter().zip(cases) {
+        let wrong = errors.contains(&format!("{file}:1: the license"));
+        assert_eq!(wrong, !may, "{file}: {line}: {errors}");
+    }
+
+    // Without the second line a reader sees no reason for the other license.
+    let (file, line) = &copies[13];
+    sample.write(&format!("capsella/{file}"), &format!("{line}\n"));
+    sample.fails(&[&format!("{file}:1: the next line must be `The source says")]);
+
+    // The rows of a newer commit say nothing about an older one.
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    sample.write("clatra/README.md", "");
+    sample.commit("clatra");
+    sample.list(&[("crates/format/src/cbor.rs", &line)]);
+    sample.fails(&["format/src/cbor.rs:1: the license of the source is not in `Sources`"]);
+}

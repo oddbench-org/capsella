@@ -1,4 +1,7 @@
-//! Reads `BORROWED.md`: the sources, and what was decided about each file.
+//! Reads `BORROWED.md`: what is copied here, the sources, and what was decided
+//! about each file.
+
+use std::collections::BTreeSet;
 
 fn unclear(line: &str) -> String {
     format!("BORROWED.md: unclear: {line}")
@@ -36,6 +39,7 @@ impl Source<'_> {
         let (file, lines) = rest.split_once("#L")?;
         let (repository, path) = file.split_once(' ')?;
         let (first, last) = lines.split_once("-L")?;
+        repository.strip_prefix("oddbench-org/")?;
         Some(Source {
             repository,
             path,
@@ -45,6 +49,53 @@ impl Source<'_> {
             license,
         })
     }
+}
+
+/// Reads a provenance line: `// From <source>.`, or `# From <source>.` in a
+/// script.
+pub fn origin(line: &str) -> Option<Source<'_>> {
+    let text = line.strip_prefix("// From ");
+    let text = text.or_else(|| line.strip_prefix("# From "))?;
+    Source::parse(text.strip_suffix('.')?)
+}
+
+/// Whether the text says that something comes from another repository, in whatever
+/// form. The bare name of a project passes, and so do a plain link and a short
+/// hash without the name of the organisation.
+pub fn names_source(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let mut others = lower.split("oddbench-org/").skip(1);
+    let other = others.any(|rest| !rest.starts_with("capsella"));
+    let mut ranges = text.split("#L").skip(1);
+    let lines = ranges.any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).collect();
+    let hash = words
+        .iter()
+        .any(|word| is_hash(word, 40) || is_hash(word, 64));
+    let placed = words.contains(&"from") || words.contains(&"at");
+    placed && (other || lines || hash) || other && (lines || !text.contains("://"))
+}
+
+/// What `In this repository` lists: files, each with every provenance line in it.
+pub fn copies(inventory: &str) -> Result<BTreeSet<(&str, &str)>, String> {
+    let mut files = Vec::new();
+    let mut copies = BTreeSet::new();
+    for line in section(inventory, "In this repository")?.lines() {
+        let item = line.strip_prefix("- `");
+        files.extend(item.and_then(|item| Some(item.split_once('`')?.0)));
+        let quoted = line.trim().strip_prefix('`');
+        let quoted = quoted.and_then(|line| line.strip_suffix('`'));
+        match (files.last(), quoted.filter(|line| origin(line).is_some())) {
+            (Some(file), Some(line)) => _ = copies.insert((*file, line)),
+            (_, None) if !names_source(line) => {}
+            _ => return Err(unclear(line)),
+        }
+    }
+    files.retain(|file| !copies.iter().any(|(listed, _)| listed == file));
+    if let [file, ..] = files[..] {
+        return Err(format!("BORROWED.md: no provenance line for `{file}`"));
+    }
+    Ok(copies)
 }
 
 /// What was decided about one source. The reason stands indented below:
@@ -73,42 +124,59 @@ impl Item<'_> {
 }
 
 /// Every item under `Decisions`. Below its first heading, a line that is neither a
-/// heading nor an item nor a reason is an error.
+/// heading nor an item nor a reason is an error; above it, an item or any other
+/// line that names a source.
 pub fn decisions(inventory: &str) -> Result<Vec<Item<'_>>, String> {
     let mut topic = "";
     let mut items: Vec<Item> = Vec::new();
     for line in section(inventory, "Decisions")?.lines() {
         if let Some(title) = line.strip_prefix("### ") {
             topic = title;
+        } else if topic.is_empty() {
+            if line.starts_with("- ") || names_source(line) {
+                return Err(unclear(line));
+            }
         } else if line.starts_with("- ") {
             items.push(Item::parse(topic, line).ok_or_else(|| unclear(line))?);
         } else if let Some(reason) = line.strip_prefix("  ") {
             let item = items.last_mut().ok_or_else(|| unclear(line))?;
             item.reason.push_str(reason);
-        } else if !line.is_empty() && !topic.is_empty() {
+        } else if !line.is_empty() {
             return Err(unclear(line));
         }
     }
     Ok(items)
 }
 
+/// Whether the owner of the file allowed its release under Apache-2.0.
+pub fn permitted(inventory: &str, source: &Source) -> Result<bool, String> {
+    let item = format!("\n- `{} {}`: ", source.repository, source.path);
+    Ok(section(inventory, "Permissions")?.contains(&item))
+}
+
 /// A folder or a file of a source: a row of a table in `Sources`, below the
 /// heading that names the repository and the commit.
 pub struct Folder<'a> {
-    repository: &'a str,
-    commit: &'a str,
-    path: &'a str,
+    pub repository: &'a str,
+    pub commit: &'a str,
+    pub path: &'a str,
     pub license: &'a str,
     /// How many tests passed and failed, if anything there runs by itself.
     pub tests: Option<(u32, u32)>,
 }
 
 impl Folder<'_> {
-    pub fn holds(&self, source: &Source) -> bool {
+    fn holds(&self, source: &Source) -> bool {
         let rest = source.path.strip_prefix(self.path);
         (self.repository, self.commit) == (source.repository, source.commit)
             && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     }
+}
+
+/// The folder of the source. A folder inside another one speaks for itself.
+pub fn folder_of<'a>(folders: &'a [Folder], source: &Source) -> Option<&'a Folder<'a>> {
+    let holding = folders.iter().filter(|folder| folder.holds(source));
+    holding.max_by_key(|folder| folder.path.len())
 }
 
 pub fn folders(inventory: &str) -> Result<Vec<Folder<'_>>, String> {
