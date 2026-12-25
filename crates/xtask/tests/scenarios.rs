@@ -245,3 +245,34 @@ fn empty_registry_passes() {
     assert_eq!(code, Some(0), "{errors}");
     assert_eq!(output, "scenarios: there are none in docs/scenarios.md\n");
 }
+
+#[test]
+fn unreadable_input_fails() {
+    let fails = |tree: Tree, what: &str| {
+        let (code, _, errors) = tree.run();
+        assert_eq!(code, Some(1), "{what}: {errors}");
+        assert!(errors.contains("cannot read "), "{what}: {errors}");
+        assert!(errors.contains(what), "{what}: {errors}");
+    };
+
+    let tree = Tree::new("no-document", "", "");
+    fs::remove_file(tree.0.join("docs/scenarios.md")).expect("cannot remove");
+    fails(tree, "scenarios.md");
+
+    let tree = Tree::new("no-crates", "", "");
+    fs::remove_dir_all(tree.0.join("crates")).expect("cannot remove");
+    fails(tree, "crates");
+
+    let tree = Tree::new("not-text", "", "");
+    fs::write(tree.0.join("crates/sample/tests/bytes.rs"), [0xff]).expect("cannot write");
+    fails(tree, "bytes.rs");
+
+    // A link that leads nowhere stands for anything that cannot be opened.
+    #[cfg(unix)]
+    {
+        let tree = Tree::new("broken-link", "", "");
+        let link = tree.0.join("crates/sample/gone");
+        std::os::unix::fs::symlink("nowhere", link).expect("cannot link");
+        fails(tree, "gone");
+    }
+}
