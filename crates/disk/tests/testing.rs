@@ -728,6 +728,110 @@ fn failed_rename_on_windows_can_have_changed_the_name() {
     assert_eq!(left, [changed, same].into(), "in doubt for good");
 }
 
+/// How a test goes through every step of something: until the fault does not happen.
+#[test]
+fn every_step_can_be_broken() {
+    let mut seen = BTreeSet::new();
+    for step in 0.. {
+        let disk = with_files();
+        disk.settle();
+        disk.fail_after(step, Fault::PowerLoss);
+        let done = disk
+            .create("new", b"5678")
+            .and_then(|()| disk.sync("new"))
+            .and_then(|()| disk.rename("new", "f"))
+            .and_then(|()| disk.sync_dir(""));
+        let is_over = disk.resume();
+        assert_eq!(done.is_ok(), is_over, "{step}");
+        disk.restart(step as u64);
+        let left = disk.read("f", 9).unwrap();
+        assert!(left == b"5678" || (left == b"1234" && !is_over));
+        seen.insert(left);
+        if is_over {
+            assert_eq!(step, 4);
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 2);
+}
+
+/// Content is written in part, a length is set. Names change as a whole, and only a
+/// power loss leaves open whether they did.
+#[test]
+fn broken_operation_can_be_half_done() {
+    for (fault, is_named) in [
+        (Fault::Once, false),
+        (Fault::NoSpace, false),
+        (Fault::ReadOnly, false),
+        (Fault::PowerLoss, true),
+    ] {
+        let disk = with_files();
+        let broken = |change: Change| {
+            disk.fail_after(0, fault);
+            change(&disk).unwrap_err();
+            disk.resume();
+        };
+        broken(|disk| disk.write_at("f", 0, b"5678"));
+        broken(|disk| disk.set_len("g", 3));
+        broken(|disk| disk.create("new", b"1234"));
+        broken(|disk| disk.create_dir("e"));
+        broken(|disk| disk.rename("g", "h"));
+        let g = if is_named { "h" } else { "g" };
+        let left = files(&[("f", "5634"), (g, "123"), ("new", "12")]);
+        assert_eq!(disk.files(), left, "{fault:?}");
+        assert_eq!(disk.list("e").is_ok(), is_named, "{fault:?}");
+    }
+    let left = outcomes(|disk| {
+        disk.fail_after(0, Fault::PowerLoss);
+        disk.remove_file("g").unwrap_err();
+    });
+    let same = files(&[("f", "1234"), ("g", "1234")]);
+    assert_eq!(left, [same, files(&[("f", "1234")])].into());
+}
+
+#[test]
+fn wrong_offset_does_not_fill_the_memory() {
+    let disk = with_files();
+    for offset in [64 << 20, u64::MAX - 1] {
+        let written = disk.write_at("f", offset, b"5");
+        assert_eq!(kind(written), ErrorKind::FileTooLarge);
+        assert_eq!(kind(disk.set_len("f", offset + 1)), ErrorKind::FileTooLarge);
+    }
+    assert_eq!(disk.len("f").unwrap(), 4);
+}
+
+#[test]
+fn reading_can_fail_and_is_counted() {
+    let disk = with_files();
+    disk.fail_read_after(1);
+    assert_eq!(disk.len("f").unwrap(), 4);
+    assert_eq!(kind(disk.read("f", 9)), ErrorKind::Other);
+    // Writing does not count.
+    disk.fail_read_after(0);
+    disk.write_at("f", 0, b"5").unwrap();
+    assert!(disk.resume());
+    let before = disk.bytes_read();
+    assert_eq!(kind(disk.read("f", 3)), ErrorKind::FileTooLarge);
+    assert_eq!(disk.bytes_read(), before);
+    assert_eq!(disk.read("f", 4).unwrap(), b"5234");
+    assert_eq!(disk.read_at("f", 1, 2).unwrap(), b"23");
+    assert_eq!(disk.bytes_read(), before + 6);
+}
+
+#[test]
+fn power_loss_stops_the_whole_device() {
+    let disk = with_files();
+    let other = disk.beside();
+    disk.fail_after(0, Fault::PowerLoss);
+    disk.sync("f").unwrap_err();
+    other.create("f", b"").unwrap_err();
+    disk.list("").unwrap_err();
+    for disk in [&disk, &other] {
+        disk.restart(1);
+    }
+    other.create("f", b"").unwrap();
+}
+
 // From oddbench-org/clatra crates/storage/src/testing.rs#L1-L971 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.
 /// What is left of files that were flushed and only written, over many power
 /// losses: how often each was whole.
