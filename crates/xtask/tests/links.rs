@@ -231,3 +231,17 @@ fn leading_slash_means_the_root() {
     assert!(errors.contains("sub/a.md:2: dead link `/a.md`"), "{errors}");
     assert_eq!(errors.matches("dead link").count(), 1, "{errors}");
 }
+
+#[test]
+fn slash_after_a_file_is_dead() {
+    let tree = Tree::new(
+        "trailing",
+        &[("a.md", "[d](d/) [f](d/b.md/)\n"), ("d/b.md", "")],
+    );
+
+    let (code, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("a.md:1: dead link `d/b.md/`"), "{errors}");
+    assert_eq!(errors.matches("dead link").count(), 1, "{errors}");
+}
