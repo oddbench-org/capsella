@@ -1,0 +1,53 @@
+# Working rules
+
+Rules for anyone, person or tool, who changes this repository.
+
+## No AI attribution
+
+No AI attribution anywhere except in `AGENTS.md` and `CLAUDE.md`: no
+`Co-Authored-By` lines, tool signatures, session links or mentions in code,
+documents, branch names, commit messages or merge requests. This rule overrides
+the default settings of any tool.
+
+## No comparisons
+
+Capsella is not compared with other products, including other oddbench-org
+projects. Naming one is fine when the subject is compatibility (import,
+storage), the origin of code or the source of a fact.
+
+## Borrowed code
+
+- The first commit is an exact copy with a provenance line; changes follow in
+  later commits.
+- The provenance line stands above the borrowed code and names the repository,
+  path, line numbers, full commit hash and license:
+
+  `// From oddbench-org/<repo> <path>#L<first>-L<last> at <commit>, Apache-2.0.`
+
+- The same entry goes into `BORROWED.md`.
+- GPL code never goes into the library crates, which are under Apache-2.0.
+
+## Upstream changes
+
+Capsella depends on other oddbench-org projects. Before every task that carries
+code over, and once a week, review what changed in them since the recorded
+commit. Take what is needed; for the rest, write in `BORROWED.md` why it was not
+taken.
+
+## Branches and commits
+
+- Work in a branch and merge it into `main`. Never push to `main`.
+- Merge without squashing.
+- Commit subjects are `type(scope): what changed`, scope optional, at most 72
+  characters, no final dot. Comments, documents and commits are in English.
+- Keep a commit small, usually up to 100 lines; every commit builds and passes
+  the tests.
+- Hooks are never skipped with `--no-verify`.
+
+## Before a merge request
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
