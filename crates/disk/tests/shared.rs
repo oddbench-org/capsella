@@ -7,7 +7,7 @@ use std::{
     env,
     fs::{self, Permissions},
     io,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink},
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicBool, Ordering},
@@ -215,6 +215,37 @@ fn rights_come_from_the_place() {
             ["700", "600"]
         };
         check("private", folder, file, &["f", "renamed", "l"]);
+    }
+}
+
+/// Linux takes the group of the user, if the folder has no set-group-id.
+#[test]
+fn group_comes_from_the_place() {
+    let dir = TempDir::new();
+    let group = |path: PathBuf| fs::metadata(path).unwrap().gid();
+    let own = group(dir.path().to_path_buf());
+    let groups = Command::new("id").arg("-G").output().unwrap().stdout;
+    let groups = String::from_utf8(groups).unwrap();
+    // Nobody can give a folder to a group that he is not in.
+    let mut groups = groups.split_whitespace().map(|id| id.parse().unwrap());
+    let Some(other) = groups.find(|id| *id != own) else {
+        return;
+    };
+    chown(dir.path(), None, Some(other)).unwrap();
+    let disk = RealDisk::shared(dir.path());
+    disk.create_dir("d").unwrap();
+    disk.create("f", b"1").unwrap();
+    assert_eq!(
+        ["d", "f"].map(|name| group(dir.path().join(name))),
+        [other; 2]
+    );
+    // Also if the folder has a list for what is new in it.
+    #[cfg(target_os = "linux")]
+    {
+        let entries = [(1, 7, u32::MAX), (4, 7, u32::MAX), (0x20, 0, u32::MAX)];
+        set_list(dir.path(), "system.posix_acl_default", &entries);
+        disk.create("listed", b"1").unwrap();
+        assert_eq!(group(dir.path().join("listed")), other);
     }
 }
 

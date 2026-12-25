@@ -52,10 +52,10 @@ impl RealDisk {
     }
 
     /// Files for everybody who may use this folder: on Unix a new file and a new
-    /// directory get the mode of the directory they are made in, whatever the umask is.
-    /// But no file can be executed, and the owner can always read and write. A renamed
-    /// file keeps what it has. Where the system refuses a mode, as on FAT32, what it
-    /// gives by itself stays.
+    /// directory get the mode and the group of the directory they are made in, whatever
+    /// the umask is. But no file can be executed, and the owner can always read and
+    /// write. A renamed file keeps what it has. Where the system refuses a group or a
+    /// mode, as on FAT32, what it gives by itself stays.
     ///
     /// On Linux a default access list goes before the mode. It is followed as by any
     /// other program, so the user's own group can get more than it has there. A list
@@ -130,7 +130,10 @@ fn open_file(place: &Place, for_writing: bool) -> io::Result<File> {
 mod system {
     use std::{
         ffi::CStr,
-        os::fd::{AsFd, BorrowedFd, OwnedFd},
+        os::{
+            fd::{AsFd, BorrowedFd, OwnedFd},
+            unix::fs::fchown,
+        },
     };
 
     use rustix::{
@@ -274,7 +277,7 @@ mod system {
         let name = &place.name;
         let made = retry_on_intr(|| openat(&place.folder, name, flags, rights.at_once))?;
         if is_shared {
-            pass_rights(&made, rights);
+            pass_rights(place, &made, rights);
         }
         Ok(made.into())
     }
@@ -360,8 +363,15 @@ mod system {
 
     /// Adds what was kept back. A file system without such rights can refuse or show
     /// more than was asked for: then its own rights hold.
-    fn pass_rights(made: &OwnedFd, rights: Rights) {
-        if let (Some(mode), Ok(has)) = (rights.then, fstat(made))
+    fn pass_rights(place: &Place, made: &OwnedFd, rights: Rights) {
+        let (Ok(folder), Ok(has)) = (fstat(&place.folder), fstat(made)) else {
+            return;
+        };
+        // Linux takes the group of the user, if the folder has no set-group-id.
+        if has.st_gid != folder.st_gid {
+            let _ = fchown(made, None, Some(folder.st_gid));
+        }
+        if let Some(mode) = rights.then
             && !Mode::from_raw_mode(has.st_mode).contains(mode)
         {
             let _ = fchmod(made, mode);
@@ -376,7 +386,7 @@ mod system {
             && let Ok(mut inside) = Dir::read_from(&made)
             && inside.all(|entry| entry.is_ok_and(|entry| is_dot(entry.file_name())))
         {
-            pass_rights(&made, rights);
+            pass_rights(place, &made, rights);
         }
     }
 
