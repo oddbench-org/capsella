@@ -88,3 +88,42 @@ pub enum Value {
     /// Every part of [`Values::Parts`], in its order.
     Parts(Vec<(&'static str, Value)>),
 }
+
+impl Values {
+    /// Whether `value` is one of these values.
+    pub fn allows(&self, value: &Value) -> bool {
+        match (self, value) {
+            (Values::Either(any), _) => any.iter().any(|values| values.allows(value)),
+            (Values::Choice(all), Value::Choice(one)) => all.contains(one),
+            (
+                &Values::Time {
+                    least_s,
+                    most_s,
+                    never,
+                },
+                &Value::Time(time),
+            ) => time.map_or(never, |time| {
+                time >= Duration::from_secs(least_s)
+                    && most_s.is_none_or(|most| time <= Duration::from_secs(most))
+            }),
+            (&Values::Number { least, most, all }, &Value::Number(number)) => {
+                number.map_or(all, |n| n >= least && most.is_none_or(|most| n <= most))
+            }
+            (Values::Set(all), Value::Set(some)) => {
+                // Each is looked for after the one before it, so the order is
+                // that of the list and nothing comes twice.
+                let mut rest = all.iter();
+                some.iter().all(|one| rest.any(|next| next == one))
+            }
+            (Values::Texts { most }, Value::Texts(texts)) => {
+                texts.len() <= *most && texts.iter().all(|text| !text.trim().is_empty())
+            }
+            (Values::Parts(parts), Value::Parts(given)) => {
+                parts.len() == given.len()
+                    && (parts.iter().zip(given))
+                        .all(|((name, values), (of, value))| name == of && values.allows(value))
+            }
+            _ => false,
+        }
+    }
+}
