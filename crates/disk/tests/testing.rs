@@ -1,5 +1,8 @@
 //! What the disk for tests keeps, what it loses, and how it fails.
 
+#[cfg(unix)]
+mod common;
+
 use std::{
     collections::BTreeSet,
     io::{self, ErrorKind},
@@ -125,6 +128,111 @@ fn denied_operation_does_nothing() {
         change(&disk).unwrap_err();
         assert_eq!(disk.files(), files, "{name}");
         assert_eq!(disk.failed_flushes(), flushes, "{name}");
+    }
+}
+
+/// `deny` takes away the rights to a path, as `chmod 0` does.
+fn check_denied(disk: &dyn Disk, deny: impl Fn(&str)) {
+    let denied = |name: &str, result: io::Result<()>| {
+        assert_eq!(kind(result), ErrorKind::PermissionDenied, "{name}");
+    };
+    for folder in ["d", "d/sub", "d/empty"] {
+        disk.create_dir(folder).unwrap();
+    }
+    for file in ["f", "d/f", "d/sub/f"] {
+        disk.create(file, b"1234").unwrap();
+    }
+
+    deny("d/f");
+    denied("read", disk.read("d/f", 9).map(drop));
+    denied("read_at", disk.read_at("d/f", 0, 1).map(drop));
+    denied("len", disk.len("d/f").map(drop));
+    denied("write_at", disk.write_at("d/f", 0, b"5"));
+    denied("set_len", disk.set_len("d/f", 1));
+    denied("sync", disk.sync("d/f"));
+    denied("lock", disk.lock("d/f").map(drop));
+    assert_eq!(kind(disk.create("d/f", b"")), ErrorKind::AlreadyExists);
+    // Its name belongs to the folder.
+    assert_eq!(disk.list("d").unwrap().len(), 3);
+    disk.rename("d/f", "d/g").unwrap();
+    denied("read", disk.read("d/g", 9).map(drop));
+    disk.remove_file("d/g").unwrap();
+
+    deny("d/empty");
+    denied("list", disk.list("d/empty").map(drop));
+    deny("d");
+    denied("list", disk.list("d").map(drop));
+    denied("sync_dir", disk.sync_dir("d"));
+    // Nor does anybody learn what is there and what is not.
+    for path in ["d/sub/f", "d/missing"] {
+        denied("read", disk.read(path, 9).map(drop));
+        denied("read_at", disk.read_at(path, 0, 1).map(drop));
+        denied("len", disk.len(path).map(drop));
+        denied("list", disk.list(path).map(drop));
+        denied("create_dir", disk.create_dir(path));
+        denied("create", disk.create(path, b""));
+        denied("write_at", disk.write_at(path, 0, b"5"));
+        denied("set_len", disk.set_len(path, 1));
+        denied("rename", disk.rename(path, "new"));
+        denied("rename to", disk.rename("f", path));
+        denied("rename_new", disk.rename_new(path, "new"));
+        denied("rename_new to", disk.rename_new("f", path));
+        denied("remove_file", disk.remove_file(path));
+        denied("sync", disk.sync(path));
+        denied("sync_dir", disk.sync_dir(path));
+        denied("lock", disk.lock(path).map(drop));
+    }
+    // It is still a folder, so no file takes its place.
+    disk.rename("f", "d").unwrap_err();
+    assert_eq!(kind(disk.rename_new("f", "d")), ErrorKind::AlreadyExists);
+    disk.remove_file("d").unwrap_err();
+    assert_eq!(disk.read("f", 9).unwrap(), b"1234");
+    assert_eq!(disk.list("").unwrap().len(), 2);
+
+    deny("");
+    denied("list", disk.list("").map(drop));
+    denied("sync_dir", disk.sync_dir(""));
+    denied("read", disk.read("f", 9).map(drop));
+    denied("create", disk.create("new", b""));
+}
+
+#[test]
+fn denied_folder_is_not_empty() {
+    let disk = TestDisk::new();
+    check_denied(&disk, |path| disk.deny(path));
+    // Whoever looks at the drive sees it all.
+    let expected = files(&[("d/sub/f", "1234"), ("f", "1234")]);
+    assert_eq!(disk.files(), expected);
+    // It stays so after a new start.
+    let disk = with_files();
+    disk.settle();
+    disk.deny("d");
+    disk.resume();
+    disk.restart(1);
+    assert_eq!(kind(disk.list("d")), ErrorKind::PermissionDenied);
+    assert_eq!(disk.list("").unwrap().len(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn lost_rights_look_the_same_on_the_real_disk() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = common::TempDir::new();
+    let set = |path: &str, mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(dir.path().join(path), mode).unwrap();
+    };
+    fs::write(dir.path().join("probe"), b"").unwrap();
+    set("probe", 0);
+    let may_all = fs::read(dir.path().join("probe")).is_ok();
+    fs::remove_file(dir.path().join("probe")).unwrap();
+    // No mode keeps the administrator out.
+    if !may_all {
+        let disk = capsella_disk::RealDisk::new(dir.path());
+        check_denied(&disk, |path| set(path, 0));
+        for path in ["", "d", "d/empty"] {
+            set(path, 0o700);
+        }
     }
 }
 

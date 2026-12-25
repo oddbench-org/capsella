@@ -39,7 +39,7 @@ pub enum Fault {
     /// APFS.
     NoSpace,
     /// Only this operation fails, and nothing of it is done, as without the
-    /// right to it.
+    /// right to it. For a right that stays lost there is [`TestDisk::deny`].
     Denied,
 }
 
@@ -87,8 +87,8 @@ struct State {
     ignores_case: bool,
     /// Appears just before the next [`Disk::rename_new`] to this path.
     late: Option<(String, Vec<u8>)>,
-    /// See [`TestDisk::set_readable`].
-    unreadable: BTreeSet<String>,
+    /// See [`TestDisk::deny`].
+    denied: BTreeSet<usize>,
     /// See [`TestDisk::bytes_read`].
     bytes_read: usize,
 }
@@ -171,7 +171,7 @@ impl TestDisk {
             locks: BTreeMap::new(),
             ignores_case: false,
             late: None,
-            unreadable: BTreeSet::new(),
+            denied: BTreeSet::new(),
             bytes_read: 0,
         }))
     }
@@ -211,15 +211,13 @@ impl TestDisk {
         self.state().read_fault = Some(count);
     }
 
-    /// Whether the content of this file can be read. Its name and its length
-    /// are there in any case, as for a file that a sync client has not
-    /// downloaded.
-    pub fn set_readable(&self, path: &str, is_readable: bool) {
-        let unreadable = &mut self.state().unreadable;
-        match is_readable {
-            true => unreadable.remove(path),
-            false => unreadable.insert(path.into()),
-        };
+    /// Takes away the rights to this file, or to this folder and everything in
+    /// it, for good. A new name does not bring them back: that and removing a
+    /// file only need the rights to the folder around it.
+    pub fn deny(&self, path: &str) {
+        let mut state = self.state();
+        let index = state.find(path).expect("only what is there has rights");
+        state.denied.insert(index);
     }
 
     /// How much content of files was given out so far.
@@ -293,9 +291,6 @@ impl TestDisk {
         choose: impl FnOnce(&[u8]) -> io::Result<&[u8]>,
     ) -> io::Result<Vec<u8>> {
         let mut state = self.reading()?;
-        if state.unreadable.contains(path) {
-            return Err(io::Error::other("not downloaded"));
-        }
         let content = choose(state.content(state.find(path)?)?)?.to_vec();
         state.bytes_read += content.len();
         Ok(content)
@@ -378,13 +373,16 @@ impl TestDisk {
     /// it that looks at every file: its path and content.
     pub fn files(&self) -> Vec<(String, Vec<u8>)> {
         let state = self.state();
-        let (mut found, mut dirs) = (Vec::new(), vec![(String::new(), 0)]);
-        while let Some((path, index)) = dirs.pop() {
-            for (name, index) in state.names(index).into_iter().flatten() {
-                let path = format!("{path}{name}");
-                match &state.nodes[*index] {
-                    Node::File { live, .. } => found.push((path, live.clone())),
-                    Node::Dir { .. } => dirs.push((path + "/", *index)),
+        let (mut found, mut next) = (Vec::new(), vec![(String::new(), 0)]);
+        while let Some((path, index)) = next.pop() {
+            match &state.nodes[index] {
+                Node::File { live, .. } => found.push((path, live.clone())),
+                Node::Dir { live, .. } => {
+                    let start = if index == 0 { path } else { path + "/" };
+                    let inside = live
+                        .iter()
+                        .map(|(name, node)| (start.clone() + name, *node));
+                    next.extend(inside);
                 }
             }
         }
@@ -417,8 +415,14 @@ impl State {
         found.map_or_else(|| name.to_string(), String::clone)
     }
 
+    fn is_dir(&self, index: usize) -> bool {
+        matches!(self.nodes[index], Node::Dir { .. })
+    }
+
+    /// For whatever looks into a directory, also on the way to something else.
     fn names(&self, index: usize) -> io::Result<&Names> {
         match &self.nodes[index] {
+            _ if self.denied.contains(&index) => Err(ErrorKind::PermissionDenied.into()),
             Node::Dir { live, .. } => Ok(live),
             Node::File { .. } => Err(ErrorKind::NotADirectory.into()),
         }
@@ -434,8 +438,10 @@ impl State {
         self.names(index).map(|_| index)
     }
 
+    /// For whatever opens a file.
     fn content(&self, index: usize) -> io::Result<&Vec<u8>> {
         match &self.nodes[index] {
+            _ if self.denied.contains(&index) => Err(ErrorKind::PermissionDenied.into()),
             Node::File { live, .. } => Ok(live),
             Node::Dir { .. } => Err(ErrorKind::InvalidInput.into()),
         }
@@ -557,6 +563,7 @@ impl Disk for TestDisk {
             self.create(path, b"")?;
         }
         let mut state = self.powered()?;
+        state.file(path)?;
         let is_held = |l: &Weak<()>| l.strong_count() > 0;
         if state.locks.get(path).is_some_and(is_held) {
             return Err(ErrorKind::WouldBlock.into());
@@ -633,7 +640,7 @@ impl Disk for TestDisk {
             // Not the node itself under its name in another case.
             if state
                 .find(to)
-                .is_ok_and(|to| to != node && state.names(to).is_ok())
+                .is_ok_and(|to| to != node && state.is_dir(to))
             {
                 return Err(ErrorKind::IsADirectory.into());
             }
@@ -678,7 +685,9 @@ impl Disk for TestDisk {
 
     fn remove_file(&self, path: &str) -> io::Result<()> {
         self.rename_nodes(false, |state| {
-            state.file(path)?;
+            if state.is_dir(state.find(path)?) {
+                return Err(ErrorKind::IsADirectory.into());
+            }
             let (dir, name) = state.place(path)?;
             Ok(vec![(dir, vec![(state.key(dir, &name), None)])])
         })
