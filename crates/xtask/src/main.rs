@@ -3,6 +3,8 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
+mod licenses;
+
 /// One `cargo xtask` command.
 struct Command {
     name: &'static str,
@@ -10,7 +12,10 @@ struct Command {
 }
 
 /// Every command there is. A new command is one more entry here.
-const COMMANDS: &[Command] = &[];
+const COMMANDS: &[Command] = &[Command {
+    name: "licenses",
+    run: licenses::run,
+}];
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -32,9 +37,6 @@ fn usage(commands: &[Command]) -> String {
     let mut text = String::from("usage: cargo xtask <command>\ncommands:\n");
     for command in commands {
         text.push_str(&format!("  {}\n", command.name));
-    }
-    if commands.is_empty() {
-        text.push_str("  (none yet)\n");
     }
     text
 }
