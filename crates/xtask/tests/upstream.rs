@@ -96,6 +96,17 @@ impl Sample {
         listed
     }
 
+    /// Asserts that there is no report, but a message that says each of these.
+    fn fails(&self, expected: &[&str]) {
+        let output = self.output();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{expected:?}: {errors}");
+        assert!(output.stdout.is_empty(), "{expected:?}");
+        for expected in expected {
+            assert!(errors.contains(expected), "{expected}: {errors}");
+        }
+    }
+
     /// The report of a run that must succeed.
     fn report(&self) -> String {
         let output = self.output();
@@ -184,4 +195,38 @@ fn a_decision_that_cannot_be_read_fails() {
         assert!(errors.contains(message), "{items}{errors}");
         assert!(output.stdout.is_empty(), "{items}");
     }
+}
+
+/// An empty report would say that nothing changed.
+#[test]
+fn a_history_that_cannot_be_compared_fails() {
+    let sample = Sample::upstream("history");
+    let first = sample.head();
+    sample.borrow(&"0".repeat(64));
+    sample.fails(&["is not there: run `git fetch`"]);
+
+    // A commit that the clone has, but not in its main branch.
+    sample.git(ORIGIN, &["checkout", "--quiet", "-b", "side"]);
+    let side = sample.change(&[COPIED], "On a side branch");
+    sample.borrow(&side);
+    sample.fails(&["is not in the main branch: run `git fetch`"]);
+    sample.git(ORIGIN, &["checkout", "--quiet", "-"]);
+
+    sample.git(ORIGIN, &["rm", "--quiet", TAKEN]);
+    sample.borrow(&sample.publish("Remove"));
+    sample.fails(&[
+        "no file `crates/core/src/aead.rs` at",
+        "correct BORROWED.md",
+    ]);
+    sample.borrow(&first);
+
+    sample.git("clatra", &["remote", "set-head", "origin", "--delete"]);
+    sample.fails(&["run `git remote set-head origin --auto`"]);
+
+    // Only an address makes git cut the history of a local clone.
+    fs::remove_dir_all(sample.0.join("clatra")).expect("cannot remove the clone");
+    sample.fails(&["no clone", "https://github.com/oddbench-org/clatra"]);
+    let address = format!("file://{}", sample.0.join(ORIGIN).display());
+    sample.git("", &["clone", "--quiet", "--depth=1", &address, "clatra"]);
+    sample.fails(&["cut off, run `git fetch --unshallow`"]);
 }

@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::inventory::{copies, decisions, origin, upstream};
@@ -39,9 +39,51 @@ fn borrowed(inventory: &str) -> Result<BTreeMap<&str, Files<'_>>, String> {
     Ok(sources)
 }
 
-fn changes(clone: &Path, files: &Files) -> Result<Changes, String> {
+/// The clone of a source beside this repository, if it has the whole history and
+/// says which branch is the main one.
+fn clone_of(root: &Path, project: &str) -> Result<PathBuf, String> {
+    let clone = root.join("..").join(project);
+    if !clone.join(".git").exists() {
+        return Err(format!(
+            "no clone of {project} beside this repository: run \
+             `git clone https://github.com/oddbench-org/{project}` there"
+        ));
+    }
+    if git(&clone, &["rev-parse", "--is-shallow-repository"])?.trim() != "false" {
+        return Err(format!(
+            "the history of ../{project} is cut off, run `git fetch --unshallow` there"
+        ));
+    }
+    let main = git(&clone, &["rev-parse", "--verify", MAIN]);
+    main.map_err(|error| {
+        format!("{error}: run `git remote set-head origin --auto` in ../{project}")
+    })?;
+    Ok(clone)
+}
+
+/// Whether git can list the changes of the file: it would list nothing for a path
+/// that was not there, or for a main branch without the recorded commit.
+fn comparable(clone: &Path, project: &str, path: &str, since: &str) -> Result<(), String> {
+    let fail = |what| {
+        format!("the recorded commit {since} of {project} {what}: run `git fetch` in ../{project}")
+    };
+    git(clone, &["cat-file", "-e", &format!("{since}^{{commit}}")])
+        .map_err(|_| fail("is not there"))?;
+    git(clone, &["merge-base", "--is-ancestor", since, MAIN])
+        .map_err(|_| fail("is not in the main branch"))?;
+    let kind = git(clone, &["cat-file", "-t", &format!("{since}:{path}")]);
+    if kind.is_ok_and(|kind| kind == "blob\n") {
+        return Ok(());
+    }
+    Err(format!(
+        "{project} has no file `{path}` at {since}: correct BORROWED.md"
+    ))
+}
+
+fn changes(clone: &Path, project: &str, files: &Files) -> Result<Changes, String> {
     let mut changes = Changes::new();
     for (path, since) in files {
+        comparable(clone, project, path, since)?;
         let range = format!("{since}..{MAIN}");
         let file = format!(":(literal){path}");
         // The full history: a merge can throw a change away. A setting can make git
@@ -72,7 +114,7 @@ fn report(root: &Path) -> Result<String, String> {
     let decided = upstream(&inventory)?;
     let mut report = String::new();
     for (project, files) in borrowed(&inventory)? {
-        let mut changes = changes(&root.join("..").join(project), &files)?;
+        let mut changes = changes(&clone_of(root, project)?, project, &files)?;
         changes.retain(|(_, commit), (_, paths)| {
             paths.retain(|path| !decided.contains(&(commit.as_str(), path.as_str())));
             !paths.is_empty()
