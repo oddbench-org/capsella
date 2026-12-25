@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
-use crate::inventory::{copies, decisions, origin};
+use crate::inventory::{copies, decisions, origin, upstream};
 use crate::links::{git, read};
 
 /// The main branch of a clone, as its source names it.
@@ -69,9 +69,14 @@ fn changes(clone: &Path, files: &Files) -> Result<Changes, String> {
 
 fn report(root: &Path) -> Result<String, String> {
     let inventory = read(root, "BORROWED.md")?;
+    let decided = upstream(&inventory)?;
     let mut report = String::new();
     for (project, files) in borrowed(&inventory)? {
-        let changes = changes(&root.join("..").join(project), &files)?;
+        let mut changes = changes(&root.join("..").join(project), &files)?;
+        changes.retain(|(_, commit), (_, paths)| {
+            paths.retain(|path| !decided.contains(&(commit.as_str(), path.as_str())));
+            !paths.is_empty()
+        });
         if changes.is_empty() {
             continue;
         }
@@ -84,7 +89,11 @@ fn report(root: &Path) -> Result<String, String> {
         }
     }
     if !report.is_empty() {
-        report.insert_str(0, "These commits change borrowed code.\n");
+        report.insert_str(
+            0,
+            "These commits change borrowed code, and `BORROWED.md` has no decision about\n\
+             them under `Upstream changes`.\n",
+        );
     }
     Ok(report)
 }
