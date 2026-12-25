@@ -26,8 +26,8 @@ fn headings(document: &str) -> impl Iterator<Item = (usize, &str)> {
 struct Mark<'a> {
     line: usize,
     name: &'a str,
-    /// The test under the mark does not run.
-    ignored: bool,
+    /// Whether the test under the mark is ignored; `None` if there is no test.
+    ignored: Option<bool>,
 }
 
 /// Splits a source into its code, with comment lines blanked, and those
@@ -80,6 +80,11 @@ fn path_of(attribute: &str) -> &str {
     path.unwrap_or_default().trim()
 }
 
+/// `#[test]`, or an attribute like `#[tokio::test]`.
+fn is_test(attribute: &str) -> bool {
+    path_of(attribute).rsplit("::").next() == Some("test")
+}
+
 fn marks(source: &str) -> Vec<Mark<'_>> {
     let (code, comments) = split(source);
     let marks = comments.into_iter().filter_map(|(at, comment)| {
@@ -88,7 +93,8 @@ fn marks(source: &str) -> Vec<Mark<'_>> {
         Some(Mark {
             line: code[..at].matches('\n').count() + 1,
             name,
-            ignored: attributes.iter().any(|a| path_of(a) == "ignore"),
+            ignored: (attributes.iter().any(|a| is_test(a)))
+                .then(|| attributes.iter().any(|a| path_of(a) == "ignore")),
         })
     });
     marks.collect()
@@ -144,7 +150,11 @@ fn check(root: &Path) -> Result<Report, String> {
                     "{shown}:{line}: no scenario `{name}` in {DOCUMENT}"
                 ));
             }
-            *tested.entry(name.to_string()).or_insert(false) |= !mark.ignored;
+            let Some(ignored) = mark.ignored else {
+                problems.push(format!("{shown}:{line}: no test follows the mark `{name}`"));
+                continue;
+            };
+            *tested.entry(name.to_string()).or_insert(false) |= !ignored;
         }
     }
     let mut not_carried_out = Vec::new();
