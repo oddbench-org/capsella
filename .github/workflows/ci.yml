@@ -52,3 +52,22 @@ jobs:
       - run: rustup toolchain install
       - run: rustc --version
       - run: cargo check --workspace --all-targets --locked
+
+  # The required check. Every new job must be added to `needs`.
+  ci:
+    name: CI
+    needs: [linux, macos, windows]
+    # A skipped required check counts as passed, so this job must always run.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          [ -n "$RESULTS" ]
+          for result in $RESULTS; do
+            [ "$result" = success ]
+          done
