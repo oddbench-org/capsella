@@ -376,3 +376,17 @@ fn file_may_end_in_a_comment() {
 
     assert_eq!(code, Some(0), "{errors}");
 }
+
+#[test]
+fn attribute_that_only_ends_in_test_is_not_one() {
+    let tree = Tree::new(
+        "not-a-test",
+        "### open_vault\n",
+        "// scenario: open_vault\n#[not_a_test]\nfn a() {}\n",
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("no test follows"), "{errors}");
+}
