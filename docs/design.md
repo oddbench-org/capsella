@@ -764,3 +764,67 @@ A "generation" is a random number. Before the first sending after a start, a
 device compares the end of its log with the storage and the snapshot. If more is
 known there, for example after a restore from a backup, it takes a new
 generation and carries over to it its edits that are not in the snapshot.
+
+### Operations and merging
+
+The operations: create an entry, set a field, delete, return from the trash,
+purge, turn confirmation on or off, set a vault setting, decide the fate of the
+records of removed devices, announce a new storage address or a move to a new
+vault. An operation on a field names the versions of the field that the author
+saw. A log record is applied after all records that its author saw.
+
+A version counter is in every log record and is signed together with it. It is
+one greater than the largest counter of the records that the author saw. It is
+needed for one thing only: to decide which of two independent versions to show
+as current. The second stays as a conflict anyway. So the receiving device does
+not check the counter and does not stop a log because of it. Otherwise existing
+devices would reject a record that a new one accepted, and the vaults would
+diverge. A value that is too large is taken as equal to the limit of the format.
+
+1. Edits of different fields are both kept. Lists, that is addresses, tags and
+   custom fields, are merged element by element.
+2. A new value replaces the versions of the field that are named in the
+   operation.
+3. If two devices changed a field independently, both versions remain. The
+   current one is the one with the larger counter, on a tie the larger device
+   identifier, then the hash of the log record. The second is marked as a
+   conflict and is kept until the owner chooses one; the history setting does
+   not touch it. The version not chosen goes into the history of the entry. The
+   app asks only about the password, TOTP, keys and notes; in other fields the
+   second version is in the history at once.
+4. An edit is stronger than a concurrent deletion: the entry stays.
+5. What is deleted stays in the trash for a set period, 30 days by default.
+   "Purge" names the versions it removes; an edit or a return that is not among
+   them is stronger.
+6. A device erases content only when it has itself seen the deletion for no less
+   than this period and when the others have confirmed it. Until then a purged
+   entry is visible in the trash with a note of who purged it, and it can be
+   returned. A device that is silent longer than a set period, 90 days by
+   default, is not waited for.
+7. If a device was changing or is returning an already purged entry, it creates
+   it anew as a whole from its own copy, together with the attachments.
+8. Clocks and periods do not affect the computation of the vault. Only erasing
+   depends on them. Shortening a period does not act on what is already deleted.
+   If devices have set different periods, the longer one is in force.
+
+The same set of operations gives the same vault in any order of delivery.
+
+### Entries
+
+- **Types:** login, note, card, personal data, SSH key, passkey. TOTP is stored
+  as a field of a login.
+- **Login:** title, user name, password, addresses with a matching rule, TOTP,
+  notes, custom fields, tags.
+- **Addresses:** each has its own rule, see the section "Address matching". The
+  address of an Android app consists of the package name and the fingerprint of
+  its signature.
+- **History:** the previous passwords of each entry with dates, the last 20 by
+  default. Extra previous passwords are removed by the "purge" operation, so the
+  contents of the vault do not depend on clocks. It does not touch a password
+  younger than the trash period.
+- **Attachments:** the entry holds the name, size, key and hash of the file. The
+  file itself is stored separately.
+- **Limits:** an entry is up to 64 KiB, and the vault is designed for 10,000
+  entries.
+- A field or type from a newer version is kept as it is and is shown with a
+  request to update the app.
