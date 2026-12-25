@@ -42,6 +42,10 @@ code over, and once a week, review what changed in them since the recorded
 commit. Take what is needed; for the rest, write in `BORROWED.md` why it was not
 taken.
 
+Run `git fetch` in the clones beside this repository, then `cargo xtask upstream`
+lists the changes. The workflow `Sources` keeps the same list in an issue, but
+GitHub switches it off after 60 days without activity.
+
 ## Branches and commits
 
 - Work in a branch and merge it into `main`. Never push to `main`.
