@@ -398,7 +398,9 @@ Limits that the app tells the owner about:
    for example "YubiKey Blue was removed on laptop X", with the buttons "It was
    me" and "It wasn't me". Until the password is entered on this device, the
    change is provisional: the device keeps the previous access file and unlock
-   methods so that the change can be undone.
+   methods so that the change can be undone. It sends its edits as usual, sealed
+   with the key of the new epoch. Once a second variant appears, it keeps them
+   to itself until the owner has chosen.
 3. If a device was removed or the password was changed, it asks for the password
    and accepts the change only if the password opened the new owner key. Then it
    seals its local key with the new password too. If the previous password
@@ -409,13 +411,14 @@ Limits that the app tells the owner about:
    app says: "The password was changed on another device" and offers to get in
    with two of the three things or to connect anew with a code. Unsent edits are
    kept.
-4. Until the password is entered, the device works with its own copy and keeps
-   its edits to itself. The log records of devices that the new access file
-   removes are not applied until the decision. After the password is entered, it
-   seals its edits with the key of the new epoch. Edits whose sending has
-   already begun are sent to the end with the same bytes.
+4. If the change needs the password, the device works with its own copy until it
+   is entered and keeps its edits to itself. The log records of devices that the
+   new access file removes are not applied until the decision. After the
+   password is entered, it seals its edits with the key of the new epoch. Edits
+   whose sending has already begun are sent to the end with the same bytes.
 5. The log records of the remaining devices are always counted, in whatever
-   epoch they are sealed.
+   epoch they are sealed. The exception is the epochs of a discarded variant: a
+   device repeats its own edits from there itself, see below.
 6. The log records of a removed device after the last accepted one are not
    applied by themselves: the app shows them and asks. If an edit of a remaining
    device already builds on such a record, the record is counted, but only new
@@ -444,9 +447,16 @@ A suspicious variant can be discarded as a whole. To reconcile the variants, a
 YubiKey or the sheet is needed: a thief could know the password too. If the
 vault has neither, the owner chooses one variant and connects the devices with
 the other to it anew: they bring their edits with them. Reconciling keeps the
-edits from both variants, and the edits of a discarded variant are not read. A
-variant that only adds something new gives way to an access change: all devices
-accept the latter as usual, and the addition is repeated.
+edits from both variants. Log records sealed in the epochs of a discarded
+variant are counted only if they are already in the snapshot of the accepted
+access file. No device counts the others, even if it knows their key: records of
+a thief can be among them, and a new device does not have that key. A remaining
+device that worked under such a variant starts from this snapshot after the
+choice, like a device that returns after a long silence: it closes its log
+generation and repeats its own edits in a new one, sealed with the key of the
+accepted variant. A provisional change that was undone is a discarded variant
+too. A variant that only adds something new gives way to an access change: all
+devices accept the latter as usual, and the addition is repeated.
 
 ### Which access file is accepted
 
@@ -610,7 +620,9 @@ app offers to connect this device anew through X.
   Important passwords on sites must be changed too. If a YubiKey or a sheet was
   removed, "It wasn't me" returns the previous list: the previous password,
   YubiKey and sheet are in force in it. Your other devices will show both
-  variants, and you choose yours.
+  variants, and you choose yours. Edits that they had already sent under the
+  undone change reach the rest of your devices after that choice. Until then the
+  app names the device on which the choice has not been made.
 - After a recovery without existing devices, the app offers at once to remove
   them and change access.
 
@@ -777,7 +789,9 @@ it is not deleted, and the rest of the work and the access change go on. The app
 asks to update: this way an old version of the program will not lose an edit of
 a new one. If this did not help, the author repeats the edits in a new
 generation, and the owner closes the old log at the last readable record. A
-record of an unknown epoch is not an error: it waits for an access file.
+record of an unknown epoch is not an error: it waits for an access file. A
+record from an epoch of a discarded variant waits for nothing: if a remaining
+device made it, that device repeats the edit itself.
 
 A "generation" is a random number. Before the first sending after a start, a
 device compares the end of its log with the storage and the snapshot. If more is
