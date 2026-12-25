@@ -61,6 +61,14 @@ jobs:
               gh issue create --title "$title" --body-file "$report"
             else
               if [ "$state" = closed ]; then gh issue reopen "$number"; fi
+              # A new body tells nobody, a comment does. It comes first: if the
+              # edit then fails, the next run says it again.
+              body=$(gh issue view "$number" --json body --jq .body)
+              # A line of the report that the body lacks. GitHub can give back
+              # the body with CRLF.
+              if grep -qvxFf <(tr -d '\r' <<< "$body") "$report"; then
+                gh issue comment "$number" --body 'The list has new changes.'
+              fi
               gh issue edit "$number" --body-file "$report"
             fi
           elif [ "$state" = open ]; then
