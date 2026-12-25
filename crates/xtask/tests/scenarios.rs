@@ -335,3 +335,14 @@ fn only_a_comment_line_is_a_mark() {
     assert_eq!(code, Some(1), "{errors}");
     assert!(errors.contains("`open_vault` has no test"), "{errors}");
 }
+
+/// Markdown allows up to three spaces before a heading.
+#[test]
+fn indented_heading_is_a_scenario() {
+    let tree = Tree::new("indented", "   ### open_vault\n", "");
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("`open_vault` has no test"), "{errors}");
+}
