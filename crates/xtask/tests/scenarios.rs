@@ -189,3 +189,36 @@ fn ill_formed_name_fails() {
     // Nothing else is said about these names.
     assert_eq!(errors.lines().count(), 7, "{errors}");
 }
+
+#[test]
+fn text_in_literals_is_not_a_mark() {
+    let tree = Tree::new(
+        "literals",
+        "### open_vault\n",
+        concat!(
+            "const A: &str = \"\\\"\n// scenario: in_a_string\n\";\n",
+            "const B: &str = r#\"\"\n// scenario: in_a_raw_string\n\"#;\n",
+            "/* /* nested */\n// scenario: in_a_block_comment\n*/\n",
+            "const C: [char; 3] = ['\"', '\\'', 'é'];\n",
+            "// scenario: open_vault\n#[test] // [\n#[ignore]\nfn a<'a>() {}\n",
+        ),
+    );
+
+    let (code, output, errors) = tree.run();
+
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(output, "scenarios not carried out:\n  open_vault\n");
+}
+
+#[test]
+fn unfinished_literal_fails() {
+    let tree = Tree::new("unfinished", "", "const A: &str = \"\n");
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(
+        errors.contains("sample.rs: unfinished literal or comment"),
+        "{errors}"
+    );
+}
