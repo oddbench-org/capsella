@@ -1576,3 +1576,251 @@ others.
 - **Search** runs in the memory of the agent. Titles and addresses are not
   written to disk in plaintext, except the list for the iPhone suggestions and
   AutoFill on macOS.
+
+## Settings
+
+The owner controls the behavior of the app. The values below are
+recommendations: next to a setting the app explains in one sentence the risk of
+the others, but does not forbid the choice. Nine settings are in view, the rest
+are in "Advanced", and three technical ones are available only from the command
+line.
+
+### In view
+
+| Setting | What can be chosen | We recommend | Applies |
+| --- | --- | --- | --- |
+| Locking | "Convenient": together with the screen. "Normal": also on sleep, a user switch and after 10 minutes without input. "Strict": also when the YubiKey is removed, and after a reboot the password is needed. "Custom": any time and any set of events | "Normal" | On the device |
+| What to unlock with | Biometrics, YubiKey, password | Biometrics. On Linux YubiKey or password | On the device |
+| How long a confirmation lasts | Every time; 1, 3, 5, 10, 15, 30, 60 minutes or a time of your own; until the app is closed, the screen is locked, the device goes to sleep or the vault is locked | Every time | On the device |
+| Clipboard clearing | From 5 seconds to "do not clear", right after pasting where the OS allows it | 30 seconds | On the device |
+| Offer to save a password | Always, never, a list of exceptions | Always | On the device |
+| Address form of a new entry | Site domain, host name, address without parameters, full address | Host name | In the vault |
+| Suggestions above the iPhone keyboard | On, off | On | On the device |
+| Reminders | Enter the password; find the sheet and the spare YubiKey. Each has its own period or "never" | The password once a month, the sheet and YubiKey once in 6 months | On the device |
+| Update check | By itself, on request, never | By itself | On the device |
+
+The password generator is set up in its own window: length, character sets,
+words. By default 20 characters or 6 words.
+
+### Advanced
+
+| Setting | What can be chosen | We recommend | Applies |
+| --- | --- | --- | --- |
+| Several vaults | Open all together, each separately | All together | On the device |
+| Limit on frequent handing out | The number of entries and the time, off | 10 entries in 5 minutes and 40 different ones in a day | On the device |
+| What to confirm an entry with | YubiKey, biometrics, either of them | Either | On the device |
+| New entries with confirmation | For chosen types and tags | Off | In the vault |
+| Fill on page load | Off, for chosen entries, for all | Off. If needed, then for chosen entries | On the device, the marker in the entry |
+| Passwords through the command line | Permission for a terminal window, ask every time, without questions, off | Permission for a terminal window, until the lock | On the device |
+| Input emulation | Off, on, delay | Off | On the device |
+| The window in screenshots | Hide, show | Hide where the OS can do that | On the device |
+| Storage check | 15 or 30 seconds; 1, 5, 15, 30 or 60 minutes; manually. Separately for a mobile network and the background | 1 minute while the app is open | On the device |
+| Downloading attachments | At once, on request, only over Wi-Fi | Computer: at once. Phone: on request | On the device |
+| Trash | From 1 day to "do not purge" | 30 days | In the vault |
+| Password history | From 0 to "all" | 20 | In the vault |
+
+### Command line only
+
+| Setting | What can be chosen | We recommend | Applies |
+| --- | --- | --- | --- |
+| Guessing cost of unlocking on this device | From the minimum of the format and higher | Picked so that unlocking takes about a second | On the device |
+| Gathering of edits and frequency of snapshots | Time, number of records, volume | 2 seconds; 256 records or 1 MiB | On the device |
+| How long to wait for a silent device | From 30 days to "always" | 90 days | In the vault |
+
+The owner does not change the guessing cost for the methods that work on any
+device. A new version of the program raises it. It cannot be lowered.
+
+### Rules for settings
+
+1. There are no hard-wired periods and limits of behavior in the code, except
+   those named in the section "What cannot be configured", the storage check
+   every 2–3 seconds on the connection screen and the first password reminders.
+   Each setting is described once in the `settings` crate: allowed values,
+   recommendation, explanation, where it applies.
+2. The app, the command line and the help are built from this list. A test makes
+   sure that no setting is lost.
+3. Before weakening protection the app always asks for the password. This cannot
+   be turned off. Otherwise a random person at an open computer would turn off
+   the locking.
+4. Vault settings are stored as edits in the log. A weakening that came from
+   another device is shown to the owner by the app.
+5. Device settings are in its encrypted local copy. In plaintext only what is
+   needed before unlocking is stored: language, theme, storage address and the
+   frequency of its check, the unlock methods. Substituting these values opens
+   no keys.
+6. A new feature with a choice of behavior is added together with its setting.
+
+### What cannot be configured
+
+- **Format rules:** algorithms, record sizes, the order of signature checks, the
+  Argon2id minimum. They must match on all devices, and a switch would become a
+  way to weaken someone else's vault.
+- **Checks against tampering:** QR code, six digits or a file and the password
+  at connection, rollback alarms, the check of a snapshot before deletion, the
+  server certificate or key. The owner compares a home server's own certificate
+  by fingerprint once, and the app remembers it.
+- **Agent protection:** the check of the programs that address it, and the
+  protection of its memory.
+- **Protection against a malicious site:** the address check, the ban on filling
+  in frames of other sites, the conditions of fill on page load.
+- **Site icons** are never loaded: the request would give away on which sites
+  there are accounts.
+- **Protection periods:** the line about a new device and about an added or
+  removed YubiKey or sheet is visible for 7 days, we wait for another device's
+  access change marker for 10 minutes, we renew our own after 5 minutes. For one
+  code and in one attempt with six digits the existing device answers one new
+  device. There can be three wrong numbers in a row. Once a week we read the
+  files in the storage again. Softer values would stop protecting.
+- **There is no telemetry:** the app does not collect or send statistics.
+
+## What we take from other projects
+
+Hikae, Clatra and Kamori go on changing, so the table shows where to look, not
+what to copy. What is copied and what is written anew is recorded in
+`BORROWED.md`. For example, on the evening of 23 December 2026 version and
+conflict rules appeared in Hikae (`6ac3456`), and members and unlock methods in
+the Clatra core (`e956e28`). The Kamori code was looked through at `b66f974`.
+
+Everything that goes into the libraries is under Apache 2.0 in its sources,
+except `keys` from clatra, see the table. The BIP-39 word list and the SecLists
+list of common passwords are under MIT. Their notices are copied together with
+them.
+
+| What | Where to look | Where to | What we change |
+| --- | --- | --- | --- |
+| Secret types, encryption, HKDF | clatra `core`: `types`, `aead`, `keys` | `crypto` | Key purpose labels; we write key derivation anew |
+| Signature with two algorithms | clatra `core/header` | `crypto` | Separate from the code of the file header |
+| Passing a key through X-Wing | clatra `core/identity` | `crypto` | Labels |
+| Canonical CBOR | clatra `core/cbor` | `format` | Add maps, limits on length and nesting, a separate error for a newer format |
+| Access file, members, roles, join requests | clatra `core/people`: `form`, `ring`, `request` | `format` | Devices inside a member, our own rules of key change |
+| Unlock methods | clatra `core/people/ways` | `format` | Add YubiKey and pairs of secrets |
+| Log: header, sizes, chain, order of checks | hikae `crypto/entry`, `wire`, `proto/entry.proto` | `format` | CBOR instead of protobuf, HKDF and SHA-256 instead of BLAKE3, our own operations. From `wire` we take only `limits`; `wire/entry` and `proto` are read, not copied |
+| Versions, conflicts, deletions | hikae `model`: `versions`, `state`, `log`; tests in `sim` | `model` | Entry fields instead of files. We take `log` with changes; `versions` and `state` are read, not copied: we write them anew |
+| Detection of hidden records | kamori-crypto `v2/log` | `model`, `store` | Rules and test scenarios |
+| Attachments: blocks, size padding | clatra `core`: `blocks`, `entry`, `file` | `format` | Separate from the directory tree |
+| Writing to disk without loss on a failure, a test disk | clatra `storage`: `disk`, `journal`, `log`, `testing` | `disk`, `store` | Remove the directory tree. `journal` is not needed: our files are written as a whole |
+| Rollback memory | clatra `core/memory`, `vfs/state` | `store` | Logs instead of files |
+| 24 words, rules of password strength | kamori-crypto `v2/words`, `password_policy` | `crypto` | The words encode the sheet secret, not the master key |
+| Fingerprints as words and a link | clatra `core/fingerprint` | `crypto` | Labels |
+| QR in the terminal, the OS keystore | clatra `cli`: `qr`, `keys` (GPL-3.0) | `cli`, `platform` | Add biometrics. The owner of the code has allowed the release of only `keys.rs` under Apache 2.0: the `platform` library needs it. `qr` stays under GPL and goes only into `cli` |
+| Fuzzing, the vector check in Python, cargo-deny bans | hikae `fuzz`; clatra `tools`, `deny.toml` | `fuzz`, `tools` | For the new format. What comes from clatra here is under GPL: it is read, not copied, and we write it anew |
+| Which access changes count and who has which role | clatra `format-ref/rules` | `format` | One member with several devices |
+
+### Borrowing rules
+
+1. **Check that it is current.** Before a module is carried over, the source is
+   updated. We look at what has changed since the last check, which bugs were
+   fixed and what is in open branches.
+2. **Run the tests of the source** on this fresh commit.
+3. **Decide:** take, take with changes or write anew. The decision and the
+   reason are recorded in `BORROWED.md`.
+4. **Compare with our specification** and our vectors, not with the behavior of
+   the source.
+5. **Copy and changes separately:** the first commit holds an exact copy, the
+   changes come next.
+6. At the start of a copied file or above a taken piece stands a line:
+   repository, path, line numbers, full commit hash, license.
+7. Once a week and before each release CI shows what has changed in the sources.
+   What is needed is carried over. About what is not needed it is recorded why
+   it was not taken. A security fix is carried over before any other change in
+   that crate.
+8. A bug found by us is fixed in the source too.
+9. The `crypto` crate does not know about entries and site passwords. It will
+   become the basis of the shared core.
+10. Code under GPL does not get into the libraries under Apache 2.0.
+
+### What we do not carry over
+
+- **A signature of every vault entry:** that is about 3.2 MiB per 1000 entries.
+  A batch of edits and a snapshot are signed.
+- **The password change from Clatra:** here the procedure is our own, see the
+  section "Access change".
+- **The recovery scheme of Kamori:** Capsella has its own, see the section
+  "Recovery".
+- **The interfaces of Kamori:** Capsella has its own, see the section "Platforms
+  and autofill".
+
+## Quality
+
+Every important guarantee is checked by something besides the author of the
+code: a second implementation, test vectors, fuzzing and an outside
+cryptographer.
+
+### Checks
+
+- **Specification before code.** `docs/format.md` describes every byte. A change
+  of the format or the cryptography starts with it.
+- **Two implementations.** `format-ref` is written from the specification
+  separately, without access to the code of `format`. Both are compared on
+  vectors, and the vectors are recomputed by a program in Python.
+- **Cryptography.** Each algorithm is compared with official vectors: NIST for
+  ML-KEM and ML-DSA, the IETF draft for X-Wing, the RFCs for the rest.
+- **Protocol model.** Merging, snapshots, cleanup, access change and a new
+  device are first checked on a small program without cryptography: events go in
+  random order, and the cloud folder loses uploads. Checked separately are two
+  snapshots at once, a device after half a year of silence and a vault with two
+  members, one of whom was excluded.
+- **Merging.** Random sets of edits in any order of delivery give one and the
+  same vault.
+- **Failures.** A write is cut off at every step on a test disk, and not one
+  confirmed edit is lost.
+- **Hostile storage.** A test storage rolls back, hides, reorders and
+  substitutes files. The device notices everything that the threat model
+  promises.
+- **Same behavior of storage.** A folder, WebDAV, S3 and cloud APIs pass one
+  common test suite.
+- **Settings.** Each setting from the list is in the command line and the help,
+  and all except the three technical ones are in the app too.
+- **Fuzzing** of all parsers every night.
+- **Recovery.** Every scenario from the section "Recovery" is carried out by a
+  test on a clean directory.
+
+### Development rules
+
+1. **Small parts.** One merge request solves one task, usually up to 300 changed
+   lines. Tests, vectors and exact copies of others' code are not part of this
+   number.
+2. **A commit is a finished step:** it builds and passes the tests. Requests are
+   merged without squashing commits, so that the history keeps the steps.
+3. First a failing test, then code.
+4. Documentation changes in the same request as the behavior. It is in `docs/`
+   and is written in English.
+5. Ready libraries instead of our own primitives. Exact versions for
+   cryptographic dependencies.
+6. Changes in `crypto`, `format` and `vault` pass two independent reviews.
+7. Secret types are not copied and not printed. The logs of the program hold no
+   contents of entries.
+8. `cargo-deny` forbids network crates in the agent. Sync has no vault keys and
+   no `crypto` crate; cryptography is needed there only for TLS, SSH, signing of
+   S3 requests and cloud sign-in.
+9. A release build does not pass until the format is frozen. The technique is
+   taken from Clatra.
+
+### Release
+
+- One release signing key is on a YubiKey. The second, ML-DSA-65, is kept
+  offline. There are no keys in CI. The builds of the agent and the CLI for
+  Linux are reproducible.
+- An update is checked for and downloaded by the sync process, and both
+  signatures are checked by the agent. The search for updates can be turned off,
+  the signature check cannot.
+- Until the outside cryptographic review of the format, nobody but the author of
+  the project uses the product, and it never holds the only copy of a password.
+- Slint is used under GPLv3 together with the app under GPL-3.0.
+- An agreement with contributors from outside is ready before the first pull
+  request from outside. Without it the license cannot be changed.
+
+### Target figures
+
+These are goals for development, not measurements and not limits in the program.
+
+| What | Goal |
+| --- | --- |
+| Unlocking with a password on a computer | up to 1.5 s |
+| Unlocking with biometrics | up to 0.3 s |
+| Filling a password in a browser | no more than two actions |
+| Saving a new password | one action where the browser or the system offers to save |
+| Creating a vault together with a recovery sheet | up to 5 minutes |
+| Connecting a second device by QR code | up to 2 minutes, not counting installation and the cloud sign-in |
+| Search over 10,000 entries | up to 50 ms |
+| Memory of the iOS autofill module | up to 60 MB with 10,000 entries, without counting Argon2id; the usual unlock in the module is by biometrics |
