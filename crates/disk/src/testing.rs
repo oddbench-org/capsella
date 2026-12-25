@@ -79,8 +79,8 @@ struct State {
     failed_flushes: Arc<AtomicUsize>,
     /// How many of these this disk has suffered from.
     seen_failures: usize,
-    /// Held as long as the [`Lock`] with the other end exists.
-    locks: BTreeMap<String, Weak<()>>,
+    /// By file. Held as long as the [`Lock`] with the other end exists.
+    locks: BTreeMap<usize, Weak<()>>,
     /// Names that differ only in the case of ASCII letters are the same, as
     /// on the usual disks of macOS and Windows. A name keeps the case it was
     /// given.
@@ -592,18 +592,19 @@ impl Node {
 
 impl Disk for TestDisk {
     fn lock(&self, path: &str) -> io::Result<Lock> {
-        let is_there = self.state().find(path).is_ok();
-        if !is_there {
-            self.create(path, b"")?;
+        let is_new = self.state().find(path).is_err();
+        let (mut state, fault) = self.changing(is_new)?;
+        if is_new {
+            state.add(path, Node::file())?;
         }
-        let mut state = self.powered()?;
-        state.file(path)?;
+        let file = state.file(path)?;
+        broken(fault)?;
         let is_held = |l: &Weak<()>| l.strong_count() > 0;
-        if state.locks.get(path).is_some_and(is_held) {
+        if state.locks.get(&file).is_some_and(is_held) {
             return Err(ErrorKind::WouldBlock.into());
         }
         let held = Arc::new(());
-        state.locks.insert(path.into(), Arc::downgrade(&held));
+        state.locks.insert(file, Arc::downgrade(&held));
         Ok(Lock::new(held))
     }
 
