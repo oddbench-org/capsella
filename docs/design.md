@@ -977,6 +977,16 @@ local copy and works without a network.
 - Identical names and folders, which happen in Google Drive, are merged.
 - The local copy is separated from the synced folder. A cloud client cannot
   spoil the only instance.
+- Files of the local copy are for their owner only: on macOS and Linux 0600,
+  folders 0700. New files and folders in a storage folder get the rights of the
+  folder they lie in, as far as the system and the server allow it, so everyone
+  for whom that folder was opened can use the vault there. A storage holds only
+  sealed files and is not trusted anyway.
+- Symbolic links inside a storage folder are not followed: otherwise whoever
+  writes there could lead the app to files elsewhere. On Windows a link put
+  there at the very moment of an operation can still do that. The chosen folder
+  itself may be a link, so whoever can replace it, that is, write in the folder
+  above it, is trusted.
 - Only the agent deletes files, through a list for deletion, and only what has
   entered a checked snapshot. Exceptions: previous unlock methods, join
   requests, markers of an access change, its own partly downloaded files, and
