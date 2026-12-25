@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use capsella_xtask::borrowed::may_enter;
 use capsella_xtask::inventory::{
-    Item, Source, decisions, folder_of, folders, is_hash, permitted, section,
+    Item, Source, decisions, folder_of, folders, is_hash, permitted, section, upstream,
 };
 use sha2::{Digest, Sha256};
 
@@ -357,4 +357,11 @@ fn notices_copied() {
         fs::remove_dir_all(&root).expect("cannot remove the sample");
         assert_eq!(found, wrong, "{files:?}");
     }
+}
+
+/// The weekly report would be the first to notice, long after the merge.
+#[test]
+fn upstream_decisions_are_readable() {
+    let inventory = inventory();
+    upstream(&inventory).unwrap();
 }
