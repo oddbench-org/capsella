@@ -1023,3 +1023,293 @@ The owner manages the access to the storage, its trash and old versions of
 files. The app does not interfere with other services and gives no advice about
 them. This does not open the vault: a removed device will not read new entries,
 and the files it has erased will be put back by the others.
+
+### Storage interface
+
+All storage is connected through one narrow interface. A storage knows nothing
+about the vault and the keys, and the rest of the code does not know which
+storage is connected.
+
+```
+pub trait Provider: Send + Sync {
+    /// What this storage can do, see the "Properties" table.
+    fn facts(&self) -> &Facts;
+
+    /// Names and sizes of the files of a folder, in pages. `next` continues
+    /// from the place where the previous page ended.
+    async fn list(&self, dir: Dir, next: Option<Next>) -> Result<Page, Failure>;
+
+    /// A whole file. If it is longer than `limit`, the download is aborted.
+    async fn get(&self, name: &Name, limit: u64) -> Result<Vec<u8>, Failure>;
+
+    /// A part of a file. Needed only by attachments.
+    async fn get_part(&self, name: &Name, from: u64, len: u64) -> Result<Vec<u8>, Failure>;
+
+    /// Puts a file. Under its name it appears only as a whole. Where the
+    /// service does not promise this, the storage writes under a temporary
+    /// name and renames by itself. A repeat is safe: one name always means
+    /// the same bytes.
+    async fn put(&self, name: &Name, body: Body<'_>) -> Result<Stored, Failure>;
+
+    /// Deletes a file. If it is already gone, that is success.
+    async fn remove(&self, name: &Name) -> Result<(), Failure>;
+
+    /// Waits for changes after the mark `since` no longer than `limit`.
+    /// Without a mark it returns the current one at once: it is taken before
+    /// `list`, so as to miss nothing. One that cannot wait says so in `facts`.
+    /// `limit` is a request: the service may answer later and ask for a pause.
+    async fn wait(&self, since: Option<Mark>, limit: Duration) -> Result<Waited, Failure>;
+}
+```
+
+This is a sketch. The exact types will be defined in subproject 1. A `Name` is
+created only from the names of our format, so a storage cannot go outside its
+folder. There is deliberately no renaming, replacement or conditional write in
+the interface: servers behave differently here, and some WebDAV servers [accept
+a condition and do not honor
+it](https://github.com/apache/opendal/blob/main/core/services/webdav/src/docs.md).
+
+**Properties.** The differences between storage are described by data, not by
+checks like "if this is Dropbox":
+
+| Property | What it affects |
+| --- | --- |
+| When a file is visible to others: right after the answer or unknown when | Whether to write "sent" or "written to the folder"; when to delete the previous unlock methods |
+| Whether a new file is visible in the list at once | Whether the access change marker works |
+| How often it can be asked and how many requests to send at once | The default check frequency |
+| Whether it reports changes by itself | Whether to wait for a message or check by a timer |
+| Which hash it reports | Confirming a sending without downloading again |
+| The largest file | The limit for attachments |
+| Whether it gives the list of the whole vault in one request | How many requests each check takes |
+
+The app does not take the declared properties on trust. On connection it puts a
+probe file, lists, reads and deletes it.
+
+**Errors.** A storage translates any answer of its own into one of these kinds:
+no connection, wait this long, sign-in expired, no permission, no space, no such
+file, file too long, the wrong server, storage unavailable, other (with the text
+from the service). The reaction to each kind is one for all storage. "The wrong
+server" means that its key or certificate has changed: the exchange stops and
+does not repeat by itself. "Storage unavailable" means that a drive is not
+connected or there is no vault folder: the app puts nothing back there and
+deletes nothing.
+
+**The common layer.** Repeats with a growing pause and a limit on their number,
+a limit on simultaneous requests, timeouts, OAuth sign-in with PKCE, keeping of
+access keys and checking of the file list are written once. A storage only
+translates the actions of the interface into requests of its service. Storage
+passwords and keys are in the OS keystore and are tied to the server address, so
+that a substituted address does not send them to a foreign server; they are read
+by the sync process, the QR code screen after the owner's confirmation, and on
+iPhone the autofill module too. If there is no keystore, they are in an
+owner-only file, and the app warns.
+
+**How to add a new storage:**
+
+1. Implement `Provider` as a separate crate in `providers/`.
+2. Describe it: name, connection fields, sign-in method, supported OSes. The
+   form in the app and the command in the command line are built from this
+   description.
+3. Pass the common test suite.
+4. Add a line to the registry. Nothing else in the program changes.
+
+The interface can also be implemented in Swift or Kotlin through UniFFI. This is
+needed for iCloud Drive and, possibly, the Proton SDK.
+
+**What we use.** The [Apache OpenDAL](https://github.com/apache/opendal) library
+already handles S3, B2, WebDAV, Dropbox and most of the expansion list. It works
+behind our interface and only in sync. The price: more than a hundred crates and
+incompatible changes in almost every 0.x version, so the version is pinned. If
+it does not fit some service, we write our own code for it. We write the local
+folder and SFTP ourselves, SFTP on top of the russh library. Over SFTP, OpenDAL
+writes straight into the final file, and a broken connection can spoil it, and
+it looks for the server key in the system known_hosts file, which a phone does
+not have.
+
+### What is taken from Clatra for storage
+
+From Clatra we take code and experience of working with a folder that another
+program syncs.
+
+| What | Where | How we use it |
+| --- | --- | --- |
+| A narrow disk interface with the guarantees of each operation described | `storage/disk.rs` | A model for `Provider`; the code itself goes into the `disk` crate, which the "local folder" storage uses |
+| A test disk that breaks on a chosen operation | `storage/testing.rs` | The same kind of test storage: a break at every step |
+| A model of a cloud client with conflict copies | `manifest-sim/sync.rs` | Folder tests. The code is under GPL: it is read, not copied, and we write it anew. We add: files leave one at a time in any order, deletions go through but uploads do not |
+| Service files of clients, stubs of files not downloaded, names of partly downloaded ones | `storage/layout.rs` | Not to consider them foreign, lost or spoiled |
+| Names are compared exactly, including case | `storage/layout.rs` | A copy like "name (1)" is not used but is shown in the vault check |
+| A lesson from the fix `f5bb9b3`: an extra file cannot be told from one that has not arrived yet | Clatra history | Nothing is deleted because it looks unneeded. Only what has entered a checked snapshot is deleted, apart from the exceptions in the section "Exchange" |
+| A folder that the client created anew must be written to disk once more | Fix `b30fb45` | The same rule in the "local folder" |
+
+### Why not through "Files" on iOS
+
+A vault is a folder with many files, and not all clouds let one choose a folder.
+
+- **iOS:** Dropbox [answered that choosing a folder is not
+  supported](https://www.dropboxforum.com/t5/Dropbox-API-Support-Feedback/iOS-Document-Picker-greyed-out/td-p/374480).
+  Google Drive and OneDrive [are not available for
+  choosing](https://github.com/dongdongbh/Mindwtr/issues/210), according to
+  reports of users of one of the apps.
+- **Android:** Google Drive [does not give apps access to a
+  folder](https://community.cryptomator.org/t/cryptomator-not-usable-without-webdav-or-not-listed-cloud-storages/11933/16),
+  according to a message on the Cryptomator forum.
+
+The information about choosing a folder is partly old and taken from forums.
+
+The fallback is an "exchange file": the whole contents of the storage as one
+file that can be opened through "Files" from any cloud. Vault files are
+immutable, so two variants of such a file are combined without loss. What is
+already covered by a snapshot or replaced by a new access file does not come
+back on combining. We are not making it now: the storage of the first set
+connects to a phone directly.
+
+### Sync on a phone
+
+- Entries are available at once from the local copy. Changes are downloaded in
+  parallel.
+- An edit leaves at once. While it has not left, the app shows the number of
+  unsent edits.
+- Background checking is turned on in the settings. The OS does not promise when
+  it will run, and the app says so.
+- The autofill module saves a new password into the local copy and at once sends
+  it by itself: it is one small file. If that failed, the app will send it, in
+  the background or at the next opening. While the password is only on this
+  phone, the module reminds of this at every opening.
+- The autofill module has its own log generation. So it and the app cannot
+  create two records with one number.
+- The cloud sign-in goes by OAuth with PKCE if the cloud supports it. The cloud
+  access key is in the OS keystore apart from the vault keys. Its leak does not
+  open the vault but lets one delete files.
+- If the password is needed after an access change, the autofill module goes on
+  filling from its copy until the owner enters it. If biometrics are
+  unavailable, the module asks to open Capsella and enter the password there:
+  the iPhone module does not have enough memory for Argon2id and a large vault
+  together.
+
+### Device memory
+
+A device stores outside the storage: the end of each log, the current access
+file, the last snapshot, the epoch number. By these data it notices tampering.
+
+| What the device saw | What it does |
+| --- | --- |
+| A log is shorter than the known one, but a checked snapshot covers everything missing, and the snapshot itself is in place | Nothing: this is ordinary compaction |
+| The snapshot on which the log rests is not in the storage | Puts it back from its copy and writes about this into the vault check |
+| Records are missing that are not in the snapshot either | Checks once more, then reports a rollback, works with its own copy and offers to put the missing ones back into the storage |
+| A record with a number that is already covered by a snapshot | Does not apply it a second time |
+| A record of another device refers to a record that does not exist | Reports that the storage is not giving something; waits |
+| Two different records with one number | Keeps both branches, reports |
+| Unfamiliar records under its own name appear even after switching to a new generation | Reports and connects anew |
+| A file with a wrong signature or from an unknown author | Does not use it, does not delete it, shows it in the vault check |
+| An old or a second variant of the access file | Stays on the accepted one and reports by the rules of the section "Which access file is accepted" |
+| Its own memory is gone | Reports and connects anew, as a new device |
+| A record of an unknown epoch without an access file, or other devices have long not seen the records of this one | Reports: the storage may be hiding an access change |
+
+An alarm does not block reading passwords and deletes nothing.
+
+### Witness
+
+A device that sees the vault for the first time has nothing to compare with.
+
+- **In the first version:** at connection through an existing device, that
+  device passes the state of the vault itself. At recovery without it, the new
+  device shows the date of the last edit and who made it, and the owner decides
+  whether this is an old copy.
+- **Later:** a separate witness service stores the number and hash of the last
+  state and signs the answer. It does not see the contents. Room for its address
+  and key in the access file is provided from the start.
+
+## Sharing
+
+Sharing will appear in subproject 10, but the format is designed for it from the
+first version. What is shared is not a single entry but a vault: a shared vault
+has its own keys, log, members and place in the storage.
+
+### What is built in from the start
+
+- **Several vaults.** From the first version the agent, the app and the command
+  line tell vaults apart by identifier. An owner can have a personal vault and
+  any number of shared ones. One unlock opens all the vaults of this device,
+  unless the owner has chosen otherwise.
+- **Members and roles.** They are in the access file, and the role of the author
+  is checked for every log record. The roles: owner, manager, editor, reader. In
+  the first version only one member is possible, the owner.
+- **Separate unlocking.** Each member has their own unlock methods file, their
+  own password, their own YubiKeys and sheet. Members do not learn each other's
+  secrets.
+- **Refusal by an old program.** If an access file with a valid signature
+  continues the accepted one and names a second member or an unfamiliar role,
+  the first version asks to update and works with its own copy. A file without a
+  valid signature affects nothing.
+
+### How it will work
+
+1. A new member puts a request with their keys into the storage, and both sides
+   compare the fingerprint.
+2. A manager assigns a role and writes a new access file.
+3. To share an entry, it is copied or moved into a shared vault.
+4. Excluding a member is an access change: new keys and a new snapshot. They
+   could have kept what they read, so the app offers to change the passwords
+   themselves.
+
+A server of one's own is not needed, but all members need access to one storage:
+WebDAV, S3 or a shared folder. A permission only for the app folder may not do
+for this: in OneDrive it [does not open others' files and shared
+ones](https://support.keepassium.com/kb/sync-onedrive/). The format
+specification includes rules for roles in advance: who can confirm snapshots and
+change settings, what happens to edits when a role is lowered, how a member's
+request differs from a device's request, what a member changes themselves and
+how the others accept an access change made by someone else. A dispute between
+two managers is described in subproject 10.
+
+## Recovery
+
+Recovery needs the storage or a full copy of the vault and any two of the three
+things: the password, a YubiKey, the recovery sheet. The owner sets up a YubiKey
+and a sheet if they wish. The vault itself is not in them. If it is on only one
+device, with neither storage nor a full copy, the sheet and the YubiKey will not
+bring it back. The app says so when they are added and offers to connect storage
+or save a full copy.
+
+### Recovery sheet and YubiKey
+
+- **Recovery sheet:** one PDF. It is saved, printed or both. On it are a QR code
+  and 24 words with one secret, 32 random bytes, and the storage address. What
+  will be needed for recovery is printed there too: the sign-in to the storage
+  at this address and the sheet itself together with the vault password or a
+  YubiKey. Nothing needs to be filled in on the sheet. After a move to another
+  storage the app offers to create the sheet anew. The old sheet works until the
+  next access change, at which it is not ticked by default, so the app asks to
+  destroy it. Neither the vault nor the password is on the sheet, so it need not
+  be updated after ordinary edits.
+- **YubiKey:** better two, a main one and a spare one, or one together with the
+  sheet.
+
+Keep the sheet apart from the YubiKey: together they open the vault without the
+password, only the key's PIN remains. The app warns if the sheet is saved to the
+same place where the vault is: next to it, it protects almost nothing.
+
+### Scenarios
+
+| What is lost | What is needed | How it ends |
+| --- | --- | --- |
+| One device | The password on another device | The device is removed, access is changed |
+| The device secret, the device itself is intact: the TPM was reset, data was moved to a new phone | Another device of your own or two of the three things: the password, a YubiKey, the sheet. If there is neither, the vault is lost | The local copy is opened in place together with the unsent edits, the device is connected anew |
+| All devices | The storage and two of the three things | The vault is opened on a new device, the previous ones are removed, access is changed |
+| All devices and the YubiKey | The storage, the password, the sheet | The same |
+| The password | A device that still opens with biometrics or a YubiKey; if there is none, a YubiKey and the sheet | A new password, see the section "Forgotten password" |
+| The sheet or one YubiKey | The password on your own device | A new sheet or key; the old one does not work |
+| The YubiKey PIN is forgotten or blocked | The same as for a lost YubiKey | After eight errors the key can only be reset; its logins to other sites will be gone with it |
+| All YubiKeys and the sheet, the device is intact | The password on the device | A new YubiKey or a new sheet is added; the old ones do not work. Only biometrics saves the entries with confirmation |
+| The storage | Any device | The vault is uploaded to a new storage; the attachments that are not on the device are listed |
+| All devices and any two of the three things: the password, a YubiKey, the sheet; or all devices, the storage and the full copy | Nothing will help | The vault is lost |
+
+If the app has found a copy of the vault, but there is no device secret, for
+example after data was moved to a new phone, the first thing it writes is: "This
+copy will not open here. If you still have the previous device, do not erase it:
+connect this one through it".
+
+For a loss there is one button, "I lost a device", and two screens. On the first
+the owner ticks everything that is gone: a device, a YubiKey, the sheet. On the
+second they enter the password and answer whether it could have been seen; if
+yes, they set a new one at once.
