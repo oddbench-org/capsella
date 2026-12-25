@@ -16,12 +16,12 @@ fn setting(id: &str) -> &'static Setting {
 #[test]
 fn counts_from_the_design() {
     let count = |level| all().iter().filter(|s| s.level == level).count();
-    assert_eq!(count(Level::Main), 9);
-    assert_eq!(count(Level::More), 12);
+    assert_eq!(count(Level::Main), 11);
+    assert_eq!(count(Level::More), 13);
     assert_eq!(count(Level::CommandLineOnly), 3);
 
     let ids: BTreeSet<_> = all().iter().map(|s| s.id).collect();
-    assert_eq!(ids.len(), 24, "every id is used once");
+    assert_eq!(ids.len(), 27, "every id is used once");
 }
 
 /// A row of the tables in the section "Settings" of the design.
@@ -180,6 +180,18 @@ fn expected() -> Vec<(&'static str, &'static str, Value, &'static str)> {
             "auto | on-request | never",
         ),
         (
+            "Language | As in the system, English, Russian | As in the system",
+            "language",
+            choice("system"),
+            "system | en | ru",
+        ),
+        (
+            "Theme | As in the system, light, dark | As in the system",
+            "theme",
+            choice("system"),
+            "system | light | dark",
+        ),
+        (
             "Several vaults | Open all together, each separately | All together",
             "vaults",
             choice("together"),
@@ -207,6 +219,12 @@ fn expected() -> Vec<(&'static str, &'static str, Value, &'static str)> {
             "confirm-new",
             parts([("types", set(&[])), ("tags", no_texts())]),
             "(types: any of login, note, card, identity, ssh-key, passkey; tags: texts ..100)",
+        ),
+        (
+            "Rule for an address without its own | Site with subdomains, host name, starts with, exact address, never | Host name",
+            "address-rule",
+            choice("host"),
+            "site | host | starts-with | exact | never",
         ),
         (
             "Fill on page load | Off, for chosen entries, for all | Off. If needed, then for chosen entries",
