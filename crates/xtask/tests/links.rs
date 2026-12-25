@@ -83,3 +83,26 @@ fn dead_inline_link_is_reported() {
         "{errors}"
     );
 }
+
+#[test]
+fn every_dead_link_is_listed() {
+    let tree = Tree::new(
+        "every",
+        &[
+            ("a.md", "[x](one)\n\n[y](two) [z](three)\n"),
+            ("b.md", "[w](four)\n"),
+        ],
+    );
+
+    let (code, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for expected in [
+        "a.md:1: dead link `one`",
+        "a.md:3: dead link `two`",
+        "a.md:3: dead link `three`",
+        "b.md:1: dead link `four`",
+    ] {
+        assert!(errors.contains(expected), "{expected}: {errors}");
+    }
+}
