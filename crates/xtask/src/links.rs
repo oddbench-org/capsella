@@ -7,12 +7,13 @@ use std::process::{Command, ExitCode};
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 
-/// The files that git tracks under `root`, relative to it.
+/// The files that git tracks, relative to `root`, which must be the top of a
+/// checkout: git is not left to look for one further up.
 fn tracked(root: &Path) -> Result<Vec<String>, String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["ls-files", "-z"])
+        .args(["--git-dir=.git", "--work-tree=.", "ls-files", "-z"])
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if !output.status.success() {
