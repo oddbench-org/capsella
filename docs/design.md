@@ -764,3 +764,262 @@ A "generation" is a random number. Before the first sending after a start, a
 device compares the end of its log with the storage and the snapshot. If more is
 known there, for example after a restore from a backup, it takes a new
 generation and carries over to it its edits that are not in the snapshot.
+
+### Operations and merging
+
+The operations: create an entry, set a field, delete, return from the trash,
+purge, turn confirmation on or off, set a vault setting, decide the fate of the
+records of removed devices, announce a new storage address or a move to a new
+vault. An operation on a field names the versions of the field that the author
+saw. A log record is applied after all records that its author saw.
+
+A version counter is in every log record and is signed together with it. It is
+one greater than the largest counter of the records that the author saw. It is
+needed for one thing only: to decide which of two independent versions to show
+as current. The second stays as a conflict anyway. So the receiving device does
+not check the counter and does not stop a log because of it. Otherwise existing
+devices would reject a record that a new one accepted, and the vaults would
+diverge. A value that is too large is taken as equal to the limit of the format.
+
+1. Edits of different fields are both kept. Lists, that is addresses, tags and
+   custom fields, are merged element by element.
+2. A new value replaces the versions of the field that are named in the
+   operation.
+3. If two devices changed a field independently, both versions remain. The
+   current one is the one with the larger counter, on a tie the larger device
+   identifier, then the hash of the log record. The second is marked as a
+   conflict and is kept until the owner chooses one; the history setting does
+   not touch it. The version not chosen goes into the history of the entry. The
+   app asks only about the password, TOTP, keys and notes; in other fields the
+   second version is in the history at once.
+4. An edit is stronger than a concurrent deletion: the entry stays.
+5. What is deleted stays in the trash for a set period, 30 days by default.
+   "Purge" names the versions it removes; an edit or a return that is not among
+   them is stronger.
+6. A device erases content only when it has itself seen the deletion for no less
+   than this period and when the others have confirmed it. Until then a purged
+   entry is visible in the trash with a note of who purged it, and it can be
+   returned. A device that is silent longer than a set period, 90 days by
+   default, is not waited for.
+7. If a device was changing or is returning an already purged entry, it creates
+   it anew as a whole from its own copy, together with the attachments.
+8. Clocks and periods do not affect the computation of the vault. Only erasing
+   depends on them. Shortening a period does not act on what is already deleted.
+   If devices have set different periods, the longer one is in force.
+
+The same set of operations gives the same vault in any order of delivery.
+
+### Entries
+
+- **Types:** login, note, card, personal data, SSH key, passkey. TOTP is stored
+  as a field of a login.
+- **Login:** title, user name, password, addresses with a matching rule, TOTP,
+  notes, custom fields, tags.
+- **Addresses:** each has its own rule, see the section "Address matching". The
+  address of an Android app consists of the package name and the fingerprint of
+  its signature.
+- **History:** the previous passwords of each entry with dates, the last 20 by
+  default. Extra previous passwords are removed by the "purge" operation, so the
+  contents of the vault do not depend on clocks. It does not touch a password
+  younger than the trash period.
+- **Attachments:** the entry holds the name, size, key and hash of the file. The
+  file itself is stored separately.
+- **Limits:** an entry is up to 64 KiB, and the vault is designed for 10,000
+  entries.
+- A field or type from a newer version is kept as it is and is shown with a
+  request to update the app.
+
+### Snapshot
+
+A snapshot holds the state of the vault at the given ends of the logs. It is
+encrypted, signed by a device and padded to a multiple of 64 KiB. For 1000
+entries this is 256 KiB by a calculation on synthetic data, without history.
+
+- A snapshot is created at every access change and when the log has grown since
+  the previous snapshot, by default by 256 records or 1 MiB. It is made by the
+  device whose record crossed the threshold.
+- For each field it keeps the current versions and their numbers, so a late edit
+  merges the same way as before the log was compacted.
+- Each device computes the state at the same point by itself and compares the
+  hash. The snapshot carries over the sealed fields of entries with confirmation
+  byte for byte, so they are compared too. On a mismatch the snapshot is not
+  used, and the app reports it.
+- A new or returned device cannot recompute a snapshot. It takes only the
+  snapshot named by the access file in force, or a later snapshot of the same
+  epoch that the other devices that are not removed have confirmed, except the
+  long silent ones. Who has been silent for long is seen from the signed header
+  of the snapshot: it records when each device last wrote. If someone has not
+  confirmed the snapshot, the app shows who it is and when they were online.
+  When connecting by QR code there is no such warning: the state code covers the
+  snapshot too.
+- A device confirms a snapshot and the deletions it has seen in its next log
+  record. If there are no edits, it writes a record with only the confirmation.
+  Old records are deleted when all have confirmed the snapshot. In a folder this
+  needs at least one other device, see step 5 in the section "Access change".
+- A device confirms a snapshot only if it covers everything that the device has
+  already confirmed or done; the snapshot from an accepted access file counts as
+  confirmed. So of two snapshots made at the same time, all will confirm no more
+  than one, and cleanup goes only by it. If neither is confirmed, the old
+  records remain, and the next snapshot will cover both. A "later" snapshot
+  means exactly this everywhere: it covers the previous one.
+- A device silent longer than the set period is not waited for. On returning, it
+  starts from the snapshot and adds its edits that are not in it. A record of
+  another device that it has, but the snapshot does not, it considers purged: it
+  shows it in the trash and erases it after the trash period.
+
+### Attachments
+
+An attachment is stored as a separate encrypted file. The format is described
+and tested in the first subproject. Attachments appear in the interface in
+subproject 9.
+
+- **Key:** each attachment has its own random key and identifier. In an entry
+  with confirmation the attachment key is sealed together with the secret
+  fields.
+- **Blocks of 64 KiB:** the block number and the total file length are part of
+  the check. So blocks cannot be reordered, repeated or cut off.
+- **The hash** of the encrypted file is in the entry and is compared before
+  showing. So a removed device that knows the old key will not slip in another
+  file.
+- **The size** is padded up to a step, not less than 64 KiB and not more than
+  12% on top for large files. The storage does not see the exact length of a
+  file.
+- **Identical files are not merged:** otherwise the storage would learn of the
+  match.
+- **Order:** the record about an attachment gets into the log only after the
+  file is uploaded and checked. Other edits do not wait for it.
+- **Replacement and deletion:** a new version is a new file. The previous one is
+  deleted when the record about it is finally purged on all devices.
+- **Opening:** the decrypted file goes into a temporary folder with owner-only
+  permissions and is deleted on closing or locking. The program that opened it
+  may keep a copy of its own, and the app says so.
+- **An access change** does not re-encrypt attachments. A removed device could
+  have downloaded them earlier and will be able to download them later if it
+  still has the storage sign-in. It will not get the keys of new attachments.
+- **Format limit:** 1 GiB per file.
+
+## Sync
+
+The storage only accepts and returns sealed files. Each device keeps a full
+local copy and works without a network.
+
+### Exchange
+
+- The sync process works with any storage through one interface, see the section
+  "Storage interface".
+- First the access files are downloaded, then its own edit goes out. Edits of
+  other devices are requested as soon as the vault is opened or the app is
+  returned to, and after that as the storage allows.
+- **How the app learns of the edits of other devices.** It asks WebDAV, SFTP, S3
+  and B2 itself, once a minute by default. Dropbox reports a change almost at
+  once: the app keeps a [pending
+  request](https://docs.dropboxapi.com/dropbox-api/docs/detecting-changes) open.
+  If that fails, the timer works. In a folder on a computer the OS reports a
+  change, but on a network drive [there may be no
+  messages](https://docs.rs/notify/latest/), so in any folder the timer always
+  works.
+- **The interval** is changed in the settings. It applies only to the timer:
+  where the storage reports by itself, the waiting goes on while the app is
+  open. The app does not offer to check more often than the storage allows.
+  "Manually" turns off both the timer and the waiting. What remains is the check
+  on opening the vault, the "Check now" button, the check before one's own edit
+  and the connection screen.
+- A file counts as sent when it has been read back or the hash reported by the
+  storage has been compared. For a folder the app writes "written to the
+  folder", not "sent": from there the cloud client carries the file.
+- A file that has not arrived yet or has not arrived whole is considered not
+  arrived. The device waits for it and works with its own copy. The author of
+  such a file uploads it again.
+- Identical names and folders, which happen in Google Drive, are merged.
+- The local copy is separated from the synced folder. A cloud client cannot
+  spoil the only instance.
+- Only the agent deletes files, through a list for deletion, and only what has
+  entered a checked snapshot. Exceptions: previous unlock methods, join
+  requests, markers of an access change, its own partly downloaded files, and
+  attachments whose record is finally purged on all devices. Previous unlock
+  methods are removed by any device that has accepted the new access file.
+- At every exchange a device checks that the storage has everything needed for
+  recovery: access files, the unlock methods in force, the snapshot on which the
+  log rests, the records after it and the attachments that are on this device.
+  What is missing or has a different size, it puts back from its copy and writes
+  about this into the vault check. While it sees a newer access file that it has
+  not yet accepted and has not rejected, it puts nothing back. Once a week it
+  reads these files, except attachments, again as a whole and compares the hash.
+  For this the local copy keeps them byte for byte.
+- At a move to another storage the new address is written into the log of the
+  old one. The other devices see it and offer to switch. Otherwise one vault
+  would live in two places.
+
+### When a lock is needed
+
+Ordinary edits go without a lock file. Each device writes only into its own log
+and only new files, so nothing can overwrite another device's data. A lock would
+do harm here: without a network it cannot be checked, and after a failure it
+would be left hanging.
+
+A lock is needed in two cases:
+
+- **Access change.** If access is changed on two devices at once, two variants
+  result, and they can be reconciled only with a YubiKey or the sheet. So a
+  device, when it has collected from the owner everything needed and is ready to
+  send, puts its signed marker into `lock/` and lists this folder. If there is a
+  fresh marker of another device there, it removes its own and shows which
+  device is changing access. If there is none, it downloads the access files
+  once more, performs the change and removes the marker. It does the same when
+  it adds a device, a YubiKey or a sheet and when it repeats a change after a
+  failure.
+- **Local copy.** Only one program writes into it at a time. A file lock by
+  means of the OS sees to this. If a program has crashed, the OS releases the
+  lock itself. The lock is held only for the time of one write: iOS terminates
+  an app that fell asleep holding it.
+
+Rules for the marker:
+
+1. It prevents an accidental coincidence but does not protect against an attack.
+   Security rests on the rules of accepting an access file, even if the storage
+   hid the marker or returned an old one.
+2. A marker that a waiting device has seen for longer than 10 minutes by its own
+   clock is considered abandoned. If the sending takes longer than 5 minutes,
+   the device puts a new marker and removes the previous one. One can continue
+   earlier too. The app will warn about the risk.
+3. If two markers appeared at the same time, both devices step back, and the
+   owner repeats the attempt.
+4. A conditional write "create only if there is no file" is not required: not
+   all storage supports it. For example, Backblaze B2 [answers it with an
+   error](https://github.com/ClickHouse/ClickHouse/issues/127483).
+5. In a cloud client's folder a marker arrives with a delay and does not save
+   from a simultaneous change. The app says so before an access change.
+
+### Storage
+
+On a phone the app connects to the cloud directly. A folder is supported only on
+a computer, so when the storage is chosen it says at once: "computers only" or
+"computers and phones".
+
+**The first set:**
+
+| Storage | Computer | Phone | Particulars |
+| --- | --- | --- | --- |
+| A local folder, a network drive, a folder of any sync program | Yes | No | The sync program decides when a file reaches the other devices |
+| WebDAV: Nextcloud, NAS | Yes | Yes | No need to register an app with the service |
+| S3: AWS, R2, MinIO and others | Yes | Yes | The same |
+| Backblaze B2 | Yes | Yes | The same code as for S3, with ready settings. [By default B2 keeps deleted files as old versions](https://www.backblaze.com/blog/backblaze-b2-lifecycle-rules/). With a rule that hides files by age the vault does not work: it will hide the live ones too |
+| Dropbox | Yes, as a folder too | Yes | Permission only for the [app folder](https://www.dropbox.com/developers/reference/devguide); the folder on the computer must lie inside it, otherwise the phone will not see it |
+| SFTP | Yes | Yes | Any server of your own with SSH will do. The server key is compared at the first connection and remembered. A command line on the server is not needed |
+
+**The expansion list.** No order is set. Each is added separately through the
+storage interface:
+
+| Storage | Through what | What is in the way or what to keep in mind |
+| --- | --- | --- |
+| Proton Drive | [The official SDK](https://github.com/ProtonDriveApps/sdk) or [the command-line tool](https://proton.me/blog/proton-drive-cli) | The SDK is not yet ready for third-party apps; Proton asks not to poll the service often |
+| Google Drive | OpenDAL | The `drive.file` permission [sees only the files of the app itself](https://developers.google.com/drive/about-auth); identical names are possible |
+| OneDrive | OpenDAL | Permission only for the [app folder](https://support.keepassium.com/kb/sync-onedrive/) |
+| iCloud Drive | Code in Swift | Apple devices only; iOS [does not download files by itself](https://developer.apple.com/library/prerelease/ios/documentation/General/Conceptual/iCloudDesignGuide/Chapters/DesigningForDocumentsIniCloud.html) |
+| pCloud, Koofr, Yandex Disk | OpenDAL | Not tested |
+| Box, MEGA | Our own code | Not tested |
+
+The owner manages the access to the storage, its trash and old versions of
+files. The app does not interfere with other services and gives no advice about
+them. This does not open the vault: a removed device will not read new entries,
+and the files it has erased will be put back by the others.
