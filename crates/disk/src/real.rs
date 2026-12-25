@@ -54,8 +54,13 @@ impl RealDisk {
     /// Files for everybody who may use this folder: on Unix a new file and a new
     /// directory get the mode and the group of the directory they are made in, whatever
     /// the umask is. But no file can be executed, and the owner can always read and
-    /// write. A renamed file keeps what it has. Where the system refuses a group or a
-    /// mode, as on FAT32, what it gives by itself stays.
+    /// write. A renamed file keeps what it has. Where the system refuses a mode, as on
+    /// FAT32, what it gives by itself stays.
+    ///
+    /// On Linux only a member can give something to the group of the directory. If the
+    /// user is not one, nobody else gets more than both this group and everybody have
+    /// in the directory. With 2770 that is nothing: then the others cannot read what
+    /// this user makes in a new subdirectory.
     ///
     /// On Linux a default access list goes before the mode. It is followed as by any
     /// other program, so the user's own group can get more than it has there. A list
@@ -283,10 +288,10 @@ mod system {
     }
 
     /// For what is new in a folder.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Rights {
         pub at_once: Mode,
-        /// `None` if the system does the rest.
+        /// When it has the group of the folder. `None` if the system does the rest.
         pub then: Option<Mode>,
     }
 
@@ -307,7 +312,7 @@ mod system {
         }
 
         /// From the mode of the folder and its two access lists.
-        fn from_folder(mode: Mode, own: List, for_new: List) -> Rights {
+        pub fn from_folder(mode: Mode, own: List, for_new: List) -> Rights {
             match for_new {
                 // The system follows it instead of the umask, and a change of the mode
                 // would go against it.
@@ -318,13 +323,13 @@ mod system {
                 Err(Errno::NODATA | Errno::NOTSUP) => {
                     let mode = own.map_or(mode, |list| without_mask(mode, &list));
                     Rights {
-                        at_once: mode,
+                        at_once: for_any_group(mode),
                         then: Some(mode),
                     }
                 }
                 // It is not known whether there is one. Rather too little than too much.
                 Err(_) => Rights {
-                    at_once: mode,
+                    at_once: for_any_group(mode),
                     then: None,
                 },
             }
@@ -361,19 +366,26 @@ mod system {
         mode & (Mode::from_raw_mode(group) | !Mode::RWXG)
     }
 
+    /// As long as something has the group of its maker, nobody but the owner gets more
+    /// than both the group of the folder and everybody get there.
+    fn for_any_group(mode: Mode) -> Mode {
+        let bits = mode.bits();
+        let both = bits & (bits >> 3) & 0o7;
+        Mode::from_raw_mode(bits & !0o77 | both << 3 | both)
+    }
+
     /// Adds what was kept back. A file system without such rights can refuse or show
     /// more than was asked for: then its own rights hold.
-    fn pass_rights(place: &Place, made: &OwnedFd, rights: Rights) {
+    pub fn pass_rights(place: &Place, made: &OwnedFd, rights: Rights) {
         let (Ok(folder), Ok(has)) = (fstat(&place.folder), fstat(made)) else {
             return;
         };
         // Linux takes the group of the user, if the folder has no set-group-id.
-        if has.st_gid != folder.st_gid {
-            let _ = fchown(made, None, Some(folder.st_gid));
-        }
-        if let Some(mode) = rights.then
-            && !Mode::from_raw_mode(has.st_mode).contains(mode)
-        {
+        let has_group =
+            has.st_gid == folder.st_gid || fchown(made, None, Some(folder.st_gid)).is_ok();
+        let Some(mode) = rights.then else { return };
+        let mode = if has_group { mode } else { for_any_group(mode) };
+        if !Mode::from_raw_mode(has.st_mode).contains(mode) {
             let _ = fchmod(made, mode);
         }
     }
@@ -876,6 +888,56 @@ mod tests {
             found.permissions().mode() & 0o777
         });
         assert_eq!(modes, [0o750, 0o700, 0o700]);
+    }
+
+    /// The folder may be closed to the group of the user.
+    #[cfg(unix)]
+    #[test]
+    fn group_of_the_user_gets_no_more_than_everybody() {
+        use rustix::{fs::Mode, io::Errno};
+        use system::Rights;
+        let modes = [
+            (0o664, 0o644),
+            (0o660, 0o600),
+            (0o2775, 0o2755),
+            (0o662, 0o622),
+            // Those in the group of the folder now count as everybody.
+            (0o646, 0o644),
+            (0o700, 0o700),
+        ];
+        for (mode, at_once) in modes {
+            let [mode, at_once] = [mode, at_once].map(Mode::from_raw_mode);
+            let rights = |for_new| Rights::from_folder(mode, Err(Errno::NODATA), Err(for_new));
+            let then = Some(mode);
+            assert_eq!(rights(Errno::NODATA), Rights { at_once, then });
+            // If it is not known what the folder gives, nothing is added.
+            let then = None;
+            assert_eq!(rights(Errno::NOENT), Rights { at_once, then });
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_that_is_refused_leaves_the_narrow_rights() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = TempDir::new();
+        let disk = RealDisk::new(dir.path());
+        disk.create("file", b"").unwrap();
+        // Only the system can give its own group to a file.
+        let place = RealDisk::new("/").resolve("file").unwrap();
+        let [at_once, then] = [0o600, 0o664].map(rustix::fs::Mode::from_raw_mode);
+        let rights = system::Rights {
+            at_once,
+            then: Some(then),
+        };
+        let file = disk.reader("file").unwrap();
+        system::pass_rights(&place, &file.into(), rights);
+        let [file, root] = [&dir.path().join("file"), Path::new("/")].map(|path| path.metadata());
+        let (file, root) = (file.unwrap(), root.unwrap());
+        // As root this shows that the group comes first.
+        let is_given = file.gid() == root.gid();
+        let mode = if is_given { 0o664 } else { 0o644 };
+        assert_eq!(file.mode() & 0o777, mode);
     }
 
     /// A program that is just being started has a copy of every open file, and with
