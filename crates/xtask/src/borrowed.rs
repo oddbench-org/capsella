@@ -321,6 +321,13 @@ fn check(root: &Path) -> Result<Vec<String>, String> {
     for (file, line) in listed.difference(&here) {
         problems.push(format!("BORROWED.md: `{file}` has no line {line}"));
     }
+    if problems.is_empty() {
+        let lines: BTreeSet<&str> = here.iter().map(|(_, line)| *line).collect();
+        println!(
+            "borrowed: provenance lines: {}, each compared in the commit that brought it",
+            lines.len()
+        );
+    }
     Ok(problems)
 }
 
