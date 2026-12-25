@@ -390,3 +390,17 @@ fn attribute_that_only_ends_in_test_is_not_one() {
     assert_eq!(code, Some(1), "{errors}");
     assert!(errors.contains("no test follows"), "{errors}");
 }
+
+#[test]
+fn heading_without_a_space_is_ill_formed() {
+    let document = "###open_vault\n#### Deeper\n####Also deeper\n";
+    let tree = Tree::new("no-space", document, "");
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    let expected = "docs/scenarios.md:1: ill-formed scenario name `###open_vault`";
+    assert!(errors.contains(expected), "{errors}");
+    // The fourth level headings are not scenarios.
+    assert_eq!(errors.lines().count(), 2, "{errors}");
+}
