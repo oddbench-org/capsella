@@ -208,3 +208,37 @@ fn file_swapped_for_a_link_or_a_pipe_is_not_used() {
     assert!(good > 0);
     assert_eq!(fs::read(&secret).unwrap(), b"secret");
 }
+
+/// The other program is this test, started once more and then killed.
+#[test]
+fn lock_is_between_programs_and_ends_with_them() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::{env, thread::sleep, time::Duration};
+    const ROOT: &str = "CAPSELLA_DISK_TEST_LOCK";
+    if let Some(root) = env::var_os(ROOT) {
+        let _lock = RealDisk::new(root).lock("l").unwrap();
+        println!("held");
+        return sleep(Duration::from_secs(60));
+    }
+    let dir = TempDir::new();
+    let mut other = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "lock_is_between_programs_and_ends_with_them"])
+        .arg("--nocapture")
+        .env(ROOT, dir.path())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(other.stdout.take().unwrap()).lines();
+    assert!(lines.any(|line| line.unwrap().ends_with("held")));
+    let disk = RealDisk::new(dir.path());
+    let locked = disk.lock("l");
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert_eq!(kind(locked), ErrorKind::WouldBlock);
+    // Windows may take a moment.
+    assert!((0..100).any(|_| {
+        sleep(Duration::from_millis(20));
+        disk.lock("l").is_ok()
+    }));
+}
