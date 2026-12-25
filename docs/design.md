@@ -635,11 +635,12 @@ confirmation key.
 - **How long it lasts:** the owner chooses, the same on all systems. By default
   confirmation is needed every time: it opens one entry, after which the agent
   erases the key. One can choose 1, 3, 5, 10, 15, 30 or 60 minutes, a time of
-  one's own or an event: until the app is closed, the screen is locked, the
-  device goes to sleep or the vault is locked. All this time such entries are
-  available to malware too. The app says so when the choice is made. At export
-  and at a move to a new vault one confirmation opens all such entries. An
-  access change needs confirmation only if the confirmation key itself changes.
+  one's own up to 60 minutes or an event: until the app is closed, the screen
+  is locked, the device goes to sleep or the vault is locked. All this time
+  such entries are available to malware too. The app says so when the choice is
+  made. At export and at a move to a new vault one confirmation opens all such
+  entries. An access change needs confirmation only if the confirmation key
+  itself changes.
 - **On iPhone** one Face ID check opens both the vault and the chosen entry: the
   system [allows
   this](https://developer.apple.com/documentation/security/ksecuseauthenticationcontext).
@@ -1620,15 +1621,18 @@ line.
 
 | Setting | What can be chosen | We recommend | Applies |
 | --- | --- | --- | --- |
-| Locking | "Convenient": together with the screen. "Normal": also on sleep, a user switch and after 10 minutes without input. "Strict": also when the YubiKey is removed, and after a reboot the password is needed. "Custom": any time and any set of events | "Normal" | On the device |
+| Locking | "Convenient": together with the screen. "Normal": also on sleep, a user switch and after 10 minutes without input. "Strict": also when the YubiKey is removed, and after a reboot the password is needed. "Custom": any time from 10 seconds or no time, and any set of events, even an empty one | "Normal" | On the device |
 | What to unlock with | Biometrics, YubiKey, password | Biometrics. On Linux YubiKey or password | On the device |
-| How long a confirmation lasts | Every time; 1, 3, 5, 10, 15, 30, 60 minutes or a time of your own; until the app is closed, the screen is locked, the device goes to sleep or the vault is locked | Every time | On the device |
+| How long a confirmation lasts | Every time; 1, 3, 5, 10, 15, 30, 60 minutes or a time of your own up to 60 minutes; until the app is closed, the screen is locked, the device goes to sleep or the vault is locked | Every time | On the device |
 | Clipboard clearing | From 5 seconds to "do not clear", right after pasting where the OS allows it | 30 seconds | On the device |
 | Offer to save a password | Always, never, a list of exceptions | Always | On the device |
 | Address form of a new entry | Site domain, host name, address without parameters, full address | Host name | In the vault |
 | Suggestions above the iPhone keyboard | On, off | On | On the device |
 | Reminders | Enter the password; find the sheet and the spare YubiKey. Each has its own period or "never" | The password once a month, the sheet and YubiKey once in 6 months | On the device |
 | Update check | By itself, on request, never | By itself | On the device |
+
+On this device the password always opens the vault, whatever is chosen in
+"What to unlock with".
 
 The password generator is set up in its own window: length, character sets,
 words. By default 20 characters or 6 words.
