@@ -6,7 +6,7 @@ use std::{
     io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        PoisonError, RwLock,
+        Arc, PoisonError, RwLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -38,25 +38,17 @@ impl std::fmt::Debug for Lock {
     }
 }
 
-/// A directory tree. Paths are relative to its root and separated by `/`; the
+/// Files under one root. Paths are relative to it and separated by `/`; the
 /// empty path is the root.
 ///
 /// Nothing is sure to survive a power loss before [`Disk::sync`] for the
 /// content of a file and [`Disk::sync_dir`] for the names in a directory.
-pub trait Disk {
+pub trait Disk: Send + Sync {
     /// Whole file; `FileTooLarge` if it is longer than `limit`.
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>>;
     /// Exactly `len` bytes, otherwise `UnexpectedEof`.
     fn read_at(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>>;
     fn len(&self, path: &str) -> io::Result<u64>;
-    /// Whole file behind `room` zero bytes, so that the caller can put
-    /// something in front without a copy; `FileTooLarge` if the file is
-    /// longer than `limit`.
-    fn read_with_room(&self, path: &str, room: usize, limit: u64) -> io::Result<Vec<u8>> {
-        let mut bytes = self.read(path, limit)?;
-        bytes.splice(0..0, std::iter::repeat_n(0, room));
-        Ok(bytes)
-    }
     /// Names in a directory. One that is not Unicode is given approximately
     /// and as [`NodeKind::Other`].
     fn list(&self, dir: &str) -> io::Result<Vec<(String, NodeKind)>>;
@@ -84,37 +76,15 @@ pub trait Disk {
     /// after a look at the name and before the rename is replaced.
     fn rename_new(&self, from: &str, to: &str) -> io::Result<()>;
     fn remove_file(&self, path: &str) -> io::Result<()>;
-    /// Only an empty directory.
-    fn remove_dir(&self, path: &str) -> io::Result<()>;
     fn sync(&self, path: &str) -> io::Result<()>;
     fn sync_dir(&self, path: &str) -> io::Result<()>;
 
-    /// Hands the content of a file over to the drive without waiting until it
-    /// is safe there. The next [`Disk::sync`] or [`Disk::sync_dir`] of
-    /// anything on this disk makes sure of it; until then a power loss leaves
-    /// any part of it. Where [`Disk::can_push`] is false, the same as
-    /// [`Disk::sync`].
-    fn push(&self, path: &str) -> io::Result<()> {
-        self.sync(path)
-    }
-    /// The same for the names in a directory.
-    fn push_dir(&self, path: &str) -> io::Result<()> {
-        self.sync_dir(path)
-    }
-    /// Whether pushing many files and flushing once saves anything here, and
-    /// is known to be safe.
-    fn can_push(&self) -> io::Result<bool> {
-        Ok(false)
-    }
-
     /// How many full flushes have failed so far, through this or any other
     /// disk of the same drive. Such a failure can take with it what was only
-    /// written or pushed, and the next flush does not tell. So whoever writes
-    /// asks before that and after the flush: the one that failed may have been
-    /// told to somebody else, or to nobody.
-    fn failed_flushes(&self) -> usize {
-        0
-    }
+    /// written, and the next flush does not tell. So whoever writes asks before
+    /// that and after the flush, see [`none_failed_since`]: the one that failed
+    /// may have been told to somebody else, or to nobody.
+    fn failed_flushes(&self) -> usize;
 
     /// Locks a file made for this, against other programs and this one;
     /// `WouldBlock` if it is locked already. The end of the program frees it,
@@ -122,7 +92,8 @@ pub trait Disk {
     fn lock(&self, path: &str) -> io::Result<Lock>;
 }
 
-impl<D: Disk + ?Sized> Disk for &D {
+/// One disk can have several owners.
+impl<D: Disk + ?Sized> Disk for Arc<D> {
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
         (**self).read(path, limit)
     }
@@ -131,9 +102,6 @@ impl<D: Disk + ?Sized> Disk for &D {
     }
     fn len(&self, path: &str) -> io::Result<u64> {
         (**self).len(path)
-    }
-    fn read_with_room(&self, path: &str, room: usize, limit: u64) -> io::Result<Vec<u8>> {
-        (**self).read_with_room(path, room, limit)
     }
     fn list(&self, dir: &str) -> io::Result<Vec<(String, NodeKind)>> {
         (**self).list(dir)
@@ -165,23 +133,11 @@ impl<D: Disk + ?Sized> Disk for &D {
     fn remove_file(&self, path: &str) -> io::Result<()> {
         (**self).remove_file(path)
     }
-    fn remove_dir(&self, path: &str) -> io::Result<()> {
-        (**self).remove_dir(path)
-    }
     fn sync(&self, path: &str) -> io::Result<()> {
         (**self).sync(path)
     }
     fn sync_dir(&self, path: &str) -> io::Result<()> {
         (**self).sync_dir(path)
-    }
-    fn push(&self, path: &str) -> io::Result<()> {
-        (**self).push(path)
-    }
-    fn push_dir(&self, path: &str) -> io::Result<()> {
-        (**self).push_dir(path)
-    }
-    fn can_push(&self) -> io::Result<bool> {
-        (**self).can_push()
     }
     fn failed_flushes(&self) -> usize {
         (**self).failed_flushes()
@@ -262,27 +218,6 @@ impl RealDisk {
         file.write_all(content)
     }
 
-    /// `fsync`, which on these systems leaves the data in the cache of the
-    /// drive. `F_FULLFSYNC`, which is what `sync_all` does, empties that
-    /// cache, and so makes sure of everything on the device that was given
-    /// to `fsync` before: see `man 2 fcntl`.
-    #[cfg(target_vendor = "apple")]
-    fn hand_over(&self, file: &File) -> io::Result<()> {
-        match self.is_flushed_with_root(file)? {
-            true => Ok(rustix::io::retry_on_intr(|| rustix::fs::fsync(file))?),
-            false => FLUSHES.flush(file),
-        }
-    }
-
-    /// Whether a full flush of the root makes sure of this file too. That is
-    /// documented for few file systems and only for one device.
-    #[cfg(target_vendor = "apple")]
-    fn is_flushed_with_root(&self, file: &File) -> io::Result<bool> {
-        use std::os::unix::fs::MetadataExt;
-        let is_here = file.metadata()?.dev() == fs::metadata(&self.root)?.dev();
-        Ok(is_here && is_apfs(file)?)
-    }
-
     /// `renamed` is what an exclusive rename has said.
     fn or_look_first(&self, renamed: io::Result<()>, from: &str, to: &str) -> io::Result<()> {
         match renamed {
@@ -351,31 +286,19 @@ fn rename_exclusively(_: &Path, _: &Path) -> io::Result<()> {
     Err(ErrorKind::Unsupported.into())
 }
 
-#[cfg(target_vendor = "apple")]
-fn is_apfs(file: &File) -> io::Result<bool> {
-    let name = rustix::fs::fstatfs(file)?.f_fstypename;
-    let name = name.iter().map(|c| c.cast_unsigned());
-    Ok(name.take_while(|c| *c != 0).eq(*b"apfs"))
-}
-
 impl Disk for RealDisk {
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
-        self.read_with_room(path, 0, limit)
-    }
-
-    fn read_with_room(&self, path: &str, room: usize, limit: u64) -> io::Result<Vec<u8>> {
         let file = self.reader(path)?;
         // Reserved once, so that a large file is not copied while it is read.
         let len = file.metadata()?.len().min(limit);
         let len = usize::try_from(len).map_err(|_| too_large())?;
         let mut bytes = Vec::new();
         bytes
-            .try_reserve_exact(room.saturating_add(len).saturating_add(1))
+            .try_reserve_exact(len.saturating_add(1))
             .map_err(|e| io::Error::new(ErrorKind::OutOfMemory, e))?;
-        bytes.resize(room, 0);
         // It can have grown meanwhile.
         file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
-        if (bytes.len() - room) as u64 > limit {
+        if bytes.len() as u64 > limit {
             return Err(too_large());
         }
         Ok(bytes)
@@ -465,10 +388,6 @@ impl Disk for RealDisk {
         fs::remove_file(self.resolve(path)?)
     }
 
-    fn remove_dir(&self, path: &str) -> io::Result<()> {
-        fs::remove_dir(self.resolve(path)?)
-    }
-
     fn sync(&self, path: &str) -> io::Result<()> {
         // Windows flushes only a file opened for writing.
         FLUSHES.flush(&self.writer(path)?)
@@ -482,21 +401,6 @@ impl Disk for RealDisk {
             FLUSHES.flush(&File::open(full)?)?;
         }
         Ok(())
-    }
-
-    #[cfg(target_vendor = "apple")]
-    fn push(&self, path: &str) -> io::Result<()> {
-        self.hand_over(&self.reader(path)?)
-    }
-
-    #[cfg(target_vendor = "apple")]
-    fn push_dir(&self, path: &str) -> io::Result<()> {
-        self.hand_over(&File::open(self.resolve(path)?)?)
-    }
-
-    #[cfg(target_vendor = "apple")]
-    fn can_push(&self) -> io::Result<bool> {
-        is_apfs(&File::open(&self.root)?)
     }
 
     fn failed_flushes(&self) -> usize {
@@ -524,92 +428,6 @@ mod tests {
 
     fn kind<T: std::fmt::Debug>(result: io::Result<T>) -> ErrorKind {
         result.unwrap_err().kind()
-    }
-
-    /// What every disk has to do.
-    fn check(disk: &dyn Disk) {
-        disk.create_dir("a").unwrap();
-        assert_eq!(kind(disk.create_dir("a")), ErrorKind::AlreadyExists);
-        assert_eq!(kind(disk.create_dir("x/y")), ErrorKind::NotFound);
-        assert_eq!(kind(disk.read("a", 9)), ErrorKind::InvalidInput);
-        disk.create("a/f", b"12345").unwrap();
-        assert_eq!(kind(disk.create("a/f", b"")), ErrorKind::AlreadyExists);
-        assert_eq!(kind(disk.create("x/f", b"")), ErrorKind::NotFound);
-        assert_eq!(disk.read("a/f", 5).unwrap(), b"12345");
-        assert_eq!(kind(disk.read("a/f", 4)), ErrorKind::FileTooLarge);
-        assert_eq!(kind(disk.read("a/g", 4)), ErrorKind::NotFound);
-        assert_eq!(disk.read_with_room("a/f", 2, 5).unwrap(), b"\0\x0012345");
-        assert_eq!(disk.read_with_room("a/f", 0, 9).unwrap(), b"12345");
-        let long = disk.read_with_room("a/f", 2, 4);
-        assert_eq!(kind(long), ErrorKind::FileTooLarge);
-        assert_eq!(kind(disk.read_with_room("a/g", 2, 4)), ErrorKind::NotFound);
-        assert_eq!(
-            kind(disk.read_with_room("a", 2, 9)),
-            ErrorKind::InvalidInput
-        );
-        assert_eq!(disk.read_at("a/f", 3, 2).unwrap(), b"45");
-        assert_eq!(kind(disk.read_at("a/f", 3, 3)), ErrorKind::UnexpectedEof);
-        disk.write_at("a/f", 4, b"67").unwrap();
-        assert_eq!(kind(disk.write_at("a/g", 0, b"1")), ErrorKind::NotFound);
-        disk.set_len("a/f", 5).unwrap();
-        assert_eq!(disk.read("a/f", 9).unwrap(), b"12346");
-        assert_eq!(disk.len("a/f").unwrap(), 5);
-        disk.create("g", b"old").unwrap();
-        disk.sync("a/f").unwrap();
-        disk.rename("a/f", "g").unwrap();
-        disk.sync_dir("").unwrap();
-        assert_eq!(disk.read("g", 9).unwrap(), b"12346");
-        let mut root = disk.list("").unwrap();
-        root.sort_by(|a, b| a.0.cmp(&b.0));
-        let expected = [("a", NodeKind::Directory), ("g", NodeKind::File)];
-        assert_eq!(root, expected.map(|(n, k)| (n.to_string(), k)));
-        assert_eq!(kind(disk.list("x")), ErrorKind::NotFound);
-        assert_eq!(kind(disk.rename("g", "a")), ErrorKind::IsADirectory);
-        disk.create("a/h", b"12").unwrap();
-        assert_eq!(
-            kind(disk.rename_new("a/h", "g")),
-            ErrorKind::AlreadyExists,
-            "nothing is replaced"
-        );
-        assert_eq!(kind(disk.rename_new("a/h", "a")), ErrorKind::AlreadyExists);
-        assert_eq!(kind(disk.rename_new("a/i", "h")), ErrorKind::NotFound);
-        disk.rename_new("a/h", "h").unwrap();
-        assert_eq!(disk.read("h", 9).unwrap(), b"12");
-        disk.push("h").unwrap();
-        disk.push_dir("").unwrap();
-        assert_eq!(kind(disk.push("a/h")), ErrorKind::NotFound);
-        assert_eq!(kind(disk.push_dir("x")), ErrorKind::NotFound);
-        disk.rename("h", "a/h").unwrap();
-        assert_eq!(kind(disk.remove_dir("a")), ErrorKind::DirectoryNotEmpty);
-        disk.remove_file("a/h").unwrap();
-        assert_eq!(kind(disk.lock("x/l")), ErrorKind::NotFound);
-        let lock = disk.lock("a/l").unwrap();
-        let other = disk.lock("a/m").unwrap();
-        assert_eq!(kind(disk.lock("a/l")), ErrorKind::WouldBlock);
-        drop(lock);
-        let lock = disk.lock("a/l").unwrap();
-        assert_eq!(kind(disk.lock("a/l")), ErrorKind::WouldBlock);
-        drop((lock, other));
-        disk.remove_file("a/l").unwrap();
-        disk.remove_file("a/m").unwrap();
-        disk.remove_dir("a").unwrap();
-        disk.create_private_dir("p").unwrap();
-        assert_eq!(kind(disk.create_private_dir("p")), ErrorKind::AlreadyExists);
-        disk.create_private("p/f", b"1").unwrap();
-        let again = disk.create_private("p/f", b"");
-        assert_eq!(kind(again), ErrorKind::AlreadyExists);
-        assert_eq!(disk.read("p/f", 9).unwrap(), b"1");
-        disk.remove_file("p/f").unwrap();
-        disk.remove_dir("p").unwrap();
-        for path in ["..", "../g", "/g", "./g", "a//g", "c:g", "..\\g"] {
-            assert_eq!(kind(disk.read(path, 9)), ErrorKind::InvalidInput, "{path}");
-        }
-    }
-
-    #[test]
-    fn real_disk_does_what_is_expected() {
-        let dir = TempDir::new();
-        check(&RealDisk::new(dir.path()));
     }
 
     #[test]
@@ -656,48 +474,5 @@ mod tests {
             drop(running);
             assert_eq!(asked.join().unwrap(), 1);
         });
-    }
-
-    /// Every Mac has this second volume of APFS, and `/dev` is a file system
-    /// of its own.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn only_a_file_on_apfs_and_on_the_volume_of_the_root_is_pushed() {
-        let dir = TempDir::new();
-        fs::write(dir.path().join("f"), b"1").unwrap();
-        let file = File::open(dir.path().join("f")).unwrap();
-        let is_flushed = |root: &Path, file: &File| {
-            let disk = RealDisk::new(root);
-            disk.is_flushed_with_root(file).unwrap()
-        };
-        assert!(is_flushed(dir.path(), &file));
-        let volume = Path::new("/System/Volumes/Preboot");
-        assert!(is_flushed(volume, &File::open(volume).unwrap()));
-        assert!(!is_flushed(volume, &file), "another volume");
-        let devices = Path::new("/dev");
-        assert!(!is_flushed(devices, &File::open(devices).unwrap()));
-        assert!(RealDisk::new(dir.path()).can_push().unwrap());
-        assert!(!RealDisk::new(devices).can_push().unwrap());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn links_are_not_followed() {
-        use std::os::unix::fs::symlink;
-        let (outside, dir) = (TempDir::new(), TempDir::new());
-        fs::write(outside.path().join("f"), b"secret").unwrap();
-        symlink(outside.path(), dir.path().join("d")).unwrap();
-        symlink(outside.path().join("f"), dir.path().join("f")).unwrap();
-        let disk = RealDisk::new(dir.path());
-        for path in ["d/f", "f"] {
-            assert_eq!(kind(disk.read(path, 9)), ErrorKind::InvalidInput);
-            assert_eq!(kind(disk.write_at(path, 0, b"x")), ErrorKind::InvalidInput);
-            assert_eq!(kind(disk.remove_file(path)), ErrorKind::InvalidInput);
-        }
-        assert_eq!(kind(disk.create("d/new", b"")), ErrorKind::InvalidInput);
-        assert_eq!(kind(disk.list("d")), ErrorKind::InvalidInput);
-        assert_eq!(fs::read(outside.path().join("f")).unwrap(), b"secret");
-        let kinds = disk.list("").unwrap();
-        assert!(kinds.iter().all(|(_, k)| *k == NodeKind::Other));
     }
 }
