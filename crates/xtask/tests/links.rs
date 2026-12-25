@@ -366,3 +366,14 @@ fn number_sign_alone_starts_no_heading() {
     assert_eq!(code, Some(1), "{errors}");
     assert!(errors.contains("a.md:2: dead link `gone`"), "{errors}");
 }
+
+#[test]
+fn non_ascii_next_to_backticks_is_read() {
+    let text = "see `\u{fc}` and `a \u{2192} b`\na ` b \u{2014} c [x](gone)\n";
+    let tree = Tree::new("non-ascii", &[("a.md", text)]);
+
+    let (code, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("a.md:2: dead link `gone`"), "{errors}");
+}
