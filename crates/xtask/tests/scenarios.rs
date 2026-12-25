@@ -234,3 +234,14 @@ fn build_output_is_not_scanned() {
 
     assert_eq!(code, Some(0), "{errors}");
 }
+
+#[test]
+fn empty_registry_passes() {
+    let document = "# Scenarios\n\nAs in:\n\n    ### open_vault\n\n## Registry\n";
+    let tree = Tree::new("empty", document, "");
+
+    let (code, output, errors) = tree.run();
+
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(output, "scenarios: there are none in docs/scenarios.md\n");
+}

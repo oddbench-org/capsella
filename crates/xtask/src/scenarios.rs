@@ -230,6 +230,8 @@ fn sources(folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
 
 /// What the comparison found.
 struct Report {
+    /// How many scenarios the document has.
+    scenarios: usize,
     /// Scenarios whose tests are all ignored.
     not_carried_out: Vec<String>,
     /// Every disagreement between the document and the tests.
@@ -282,6 +284,7 @@ fn check(root: &Path) -> Result<Report, String> {
             *tested.entry(name.to_string()).or_insert(false) |= !ignored;
         }
     }
+    let count = scenarios.len();
     let mut not_carried_out = Vec::new();
     for (line, name) in scenarios {
         match tested.get(name) {
@@ -291,6 +294,7 @@ fn check(root: &Path) -> Result<Report, String> {
         }
     }
     Ok(Report {
+        scenarios: count,
         not_carried_out,
         problems,
     })
@@ -318,6 +322,9 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         println!("scenarios not carried out:\n  {names}");
     }
     if report.problems.is_empty() {
+        if report.scenarios == 0 {
+            println!("scenarios: there are none in {DOCUMENT}");
+        }
         ExitCode::SUCCESS
     } else {
         let problems = report.problems.join("\n  ");
