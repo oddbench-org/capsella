@@ -73,6 +73,11 @@ const RULES: &[Rule] = &[
         forbids: |to| ["capsella-crypto", "capsella-format"].contains(&to.name),
         broken: "sync and providers must not depend on crypto or format",
     },
+    Rule {
+        applies: |from| from.name == "capsella-names",
+        forbids: |_| true,
+        broken: "names must have no dependencies",
+    },
 ];
 
 /// A crate as the rules see it.

@@ -299,3 +299,35 @@ fn sync_has_no_crypto() {
         assert!(errors.contains(&expected), "{path}: {errors}");
     }
 }
+
+/// `names` is built from itself and the standard library alone.
+#[test]
+fn names_depend_on_nothing() {
+    let mut probe = Probe::new("names");
+    probe.package("outside/serde", "serde", "");
+    let serde = r#"serde = { path = "../../../outside/serde" }"#;
+    probe.member("names", &format!("[dependencies]\n{serde}\n"));
+
+    let (code, errors) = probe.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    let expected = "capsella-names -> serde: names must have no dependencies";
+    assert!(errors.contains(expected), "{errors}");
+
+    // A crate of the workspace is a dependency too, even one that has none.
+    let mut probe = Probe::new("names-on-a-member");
+    probe.member("disk", "");
+    let disk = r#"capsella-disk = { path = "../disk" }"#;
+    probe.member("names", &format!("[dependencies]\n{disk}\n"));
+    let (code, errors) = probe.run();
+    assert_eq!(code, Some(1), "{errors}");
+    let expected = "capsella-names -> capsella-disk: names must have no dependencies";
+    assert!(errors.contains(expected), "{errors}");
+
+    let mut probe = Probe::new("names-in-tests");
+    probe.package("outside/serde", "serde", "");
+    probe.member("disk", "");
+    probe.member("names", &format!("[dev-dependencies]\n{serde}\n{disk}\n"));
+    let (code, errors) = probe.run();
+    assert_eq!(code, Some(0), "{errors}");
+}
