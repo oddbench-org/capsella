@@ -47,6 +47,10 @@ impl std::fmt::Debug for Lock {
 ///
 /// Nothing is sure to survive a power loss before [`Disk::sync`] for the
 /// content of a file and [`Disk::sync_dir`] for the names in a directory.
+///
+/// On Unix only this user can use what is made here: a new file has the mode 0600
+/// and a new directory 0700, from the start and whatever the umask is. On Windows
+/// both have the rights that the directory around them passes on.
 pub trait Disk: Send + Sync {
     /// Whole file; `FileTooLarge` if it is longer than `limit`.
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>>;
@@ -61,15 +65,6 @@ pub trait Disk: Send + Sync {
     fn create_dir(&self, path: &str) -> io::Result<()>;
     /// Makes a file; `AlreadyExists` if there is anything under this name.
     fn create(&self, path: &str, content: &[u8]) -> io::Result<()>;
-    /// [`Disk::create_dir`] for what only this user may read, where the system
-    /// has such rights.
-    fn create_private_dir(&self, path: &str) -> io::Result<()> {
-        self.create_dir(path)
-    }
-    /// [`Disk::create`] for the same.
-    fn create_private(&self, path: &str, content: &[u8]) -> io::Result<()> {
-        self.create(path, content)
-    }
     /// Writes into an existing file.
     fn write_at(&self, path: &str, offset: u64, bytes: &[u8]) -> io::Result<()>;
     fn set_len(&self, path: &str, len: u64) -> io::Result<()>;
@@ -115,12 +110,6 @@ impl<D: Disk + ?Sized> Disk for Arc<D> {
     }
     fn create(&self, path: &str, content: &[u8]) -> io::Result<()> {
         (**self).create(path, content)
-    }
-    fn create_private_dir(&self, path: &str) -> io::Result<()> {
-        (**self).create_private_dir(path)
-    }
-    fn create_private(&self, path: &str, content: &[u8]) -> io::Result<()> {
-        (**self).create_private(path, content)
     }
     fn write_at(&self, path: &str, offset: u64, bytes: &[u8]) -> io::Result<()> {
         (**self).write_at(path, offset, bytes)
