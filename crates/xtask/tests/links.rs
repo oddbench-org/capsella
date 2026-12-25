@@ -135,3 +135,18 @@ fn whole_repository_is_checked_from_a_subfolder() {
     let errors = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{errors}");
 }
+
+#[test]
+fn unreadable_file_is_an_error() {
+    let tree = Tree::new("unreadable", &[("a.md", ""), ("b.md", "")]);
+    tree.write("a.md", b"\xff");
+
+    let (code, errors) = tree.run();
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("cannot read a.md"), "{errors}");
+
+    fs::remove_file(tree.0.join("a.md")).expect("cannot remove a file");
+    let (code, errors) = tree.run();
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("cannot read a.md"), "{errors}");
+}
