@@ -63,6 +63,7 @@ fn read(root: &Path, file: &str) -> Result<String, String> {
 
 /// Checks the links of every tracked Markdown file under `root`.
 fn check(root: &Path) -> Result<(), String> {
+    let mut problems = Vec::new();
     for file in &tracked(root)? {
         if !markdown(file) {
             continue;
@@ -71,11 +72,15 @@ fn check(root: &Path) -> Result<(), String> {
         let folder = folder.parent().unwrap_or(root);
         for (line, link) in parse(&read(root, file)?) {
             if !folder.join(&link).exists() {
-                return Err(format!("{file}:{line}: dead link `{link}`"));
+                problems.push(format!("{file}:{line}: dead link `{link}`"));
             }
         }
     }
-    Ok(())
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("check failed:\n  {}", problems.join("\n  ")))
+    }
 }
 
 /// Runs the command on this repository, or on the tree given as the argument.
