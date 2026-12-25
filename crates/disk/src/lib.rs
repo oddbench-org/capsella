@@ -80,6 +80,10 @@ pub trait Disk: Send + Sync {
     /// The same, but `AlreadyExists` if there is anything under the new name.
     /// Where the system or the file system has no such rename, what appears
     /// after a look at the name and before the rename is replaced.
+    ///
+    /// Where case is ignored, a file's own name in another case counts as taken,
+    /// except on APFS and HFS+. [`Disk::rename`] changes it on macOS and Windows; on
+    /// Linux it succeeds, but the old name stays.
     fn rename_new(&self, from: &str, to: &str) -> io::Result<()>;
     fn remove_file(&self, path: &str) -> io::Result<()>;
     /// Waits until the content of a file is safe on the drive.
