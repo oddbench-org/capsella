@@ -57,6 +57,10 @@ impl Sample {
         fs::write(path, text).expect("cannot write a file");
     }
 
+    fn read(&self, file: &str) -> String {
+        fs::read_to_string(self.0.join(file)).expect("cannot read a file")
+    }
+
     /// The output of git, which must succeed.
     fn git(&self, repository: &str, args: &[&str]) -> String {
         let mut git = command("git");
@@ -262,4 +266,26 @@ fn record_without_file_fails() {
     let short = "// From oddbench-org/clatra crates/core/src/cbor.rs";
     sample.list(&[(file, &format!("{line}\n{short}"))]);
     sample.fails(&[&format!("BORROWED.md: unclear:   `{short}`")]);
+}
+
+#[test]
+fn item_above_the_first_heading_fails() {
+    let sample = Sample::new("above-heading");
+    let inventory = sample.read("capsella/BORROWED.md");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let source = line.trim_start_matches("// From ").trim_end_matches('.');
+    for mark in ["-", "*", "+", "1.", "  -", "", ">", "|"] {
+        let item = format!("{mark} take, for `format`: `{source}`");
+        let text = inventory.replace("### 1. Sample", &format!("{item}\n\n### 1. Sample"));
+        sample.write("capsella/BORROWED.md", &text);
+        sample.fails(&[&format!("BORROWED.md: unclear: {item}")]);
+    }
+    let hash = "8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1";
+    let item = format!("* take, for `format`: clatra crates/core/src/cbor.rs at {hash}");
+    let text = inventory.replace("### 1. Sample", &format!("{item}\n\n### 1. Sample"));
+    sample.write("capsella/BORROWED.md", &text);
+    sample.fails(&[&format!("BORROWED.md: unclear: {item}")]);
+    let text = inventory.replace("### 1. Sample", "- take: clatra cbor.rs\n\n### 1. Sample");
+    sample.write("capsella/BORROWED.md", &text);
+    sample.fails(&["BORROWED.md: unclear: - take: clatra cbor.rs"]);
 }

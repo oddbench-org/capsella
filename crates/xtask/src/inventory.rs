@@ -124,19 +124,24 @@ impl Item<'_> {
 }
 
 /// Every item under `Decisions`. Below its first heading, a line that is neither a
-/// heading nor an item nor a reason is an error.
+/// heading nor an item nor a reason is an error; above it, an item or any other
+/// line that names a source.
 pub fn decisions(inventory: &str) -> Result<Vec<Item<'_>>, String> {
     let mut topic = "";
     let mut items: Vec<Item> = Vec::new();
     for line in section(inventory, "Decisions")?.lines() {
         if let Some(title) = line.strip_prefix("### ") {
             topic = title;
+        } else if topic.is_empty() {
+            if line.starts_with("- ") || names_source(line) {
+                return Err(unclear(line));
+            }
         } else if line.starts_with("- ") {
             items.push(Item::parse(topic, line).ok_or_else(|| unclear(line))?);
         } else if let Some(reason) = line.strip_prefix("  ") {
             let item = items.last_mut().ok_or_else(|| unclear(line))?;
             item.reason.push_str(reason);
-        } else if !line.is_empty() && !topic.is_empty() {
+        } else if !line.is_empty() {
             return Err(unclear(line));
         }
     }
