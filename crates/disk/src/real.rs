@@ -67,6 +67,10 @@ impl RealDisk {
     /// for the directory alone is not passed on: whoever it names gets what their group
     /// or everybody gets, be it more or less.
     ///
+    /// macOS does not show set-group-id on an SMB drive, and shows its top directory as
+    /// 0700 whatever the server has. If the server takes modes from macOS, files made
+    /// there are closed to other users.
+    ///
     /// On Windows this is the same as [`RealDisk::new`].
     pub fn shared(root: impl Into<PathBuf>) -> RealDisk {
         RealDisk {
@@ -144,7 +148,7 @@ mod system {
     use rustix::{
         fs::{
             AtFlags, CWD, Dir, FileType, Mode, OFlags, RawMode, RenameFlags, fchmod, fcntl_setfl,
-            fstat, mkdirat, openat, renameat, renameat_with, statat, unlinkat,
+            fstat, mkdirat, openat, renameat, renameat_with, stat, statat, unlinkat,
         },
         io::{Errno, retry_on_intr},
         path::Arg,
@@ -165,9 +169,13 @@ mod system {
     const PASS: OFlags = OFlags::PATH.union(OFlags::DIRECTORY);
 
     /// Opens one folder after the other. Only the root may be a link.
+    ///
+    /// Each is looked at before: if the first thing that macOS does with a folder on a
+    /// network drive is to open it, its mode is shown as 0700 for some seconds.
     pub fn find(root: &Path, parts: &[&str]) -> io::Result<Place> {
         let (name, on_the_way) = parts.split_last().unwrap_or((&".", &[]));
         let flags = PASS | OFlags::CLOEXEC;
+        stat(root)?;
         let mut place = Place {
             folder: retry_on_intr(|| openat(CWD, root, flags, Mode::empty()))?,
             name: String::new(),
