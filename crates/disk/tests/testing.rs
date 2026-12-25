@@ -538,6 +538,34 @@ fn names_come_in_no_useful_order() {
     assert!(!names.is_sorted());
 }
 
+/// The lock is on the file, whatever its name, and needs the right to write it.
+#[test]
+fn lock_is_on_the_file() {
+    let disk = TestDisk::ignoring_case();
+    let held = disk.lock("l").unwrap();
+    assert_eq!(kind(disk.lock("L")), ErrorKind::WouldBlock);
+    disk.rename("l", "m").unwrap();
+    assert_eq!(kind(disk.lock("m")), ErrorKind::WouldBlock);
+    drop(held);
+    for fault in [Fault::Once, Fault::Denied, Fault::ReadOnly] {
+        disk.fail_after(0, fault);
+        disk.lock("m").unwrap_err();
+        disk.resume();
+    }
+    // The full disk has room for a file that is there.
+    disk.fail_after(0, Fault::NoSpace);
+    disk.create("n", b"").unwrap_err();
+    let held = disk.lock("m").unwrap();
+    // The end of the program frees it, even if a test still has the value.
+    disk.settle();
+    disk.restart(1);
+    let again = disk.lock("m").unwrap();
+    drop(held);
+    assert_eq!(kind(disk.lock("m")), ErrorKind::WouldBlock);
+    drop(again);
+    disk.lock("m").unwrap();
+}
+
 // From oddbench-org/clatra crates/storage/src/testing.rs#L1-L971 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.
 /// What is left of files that were flushed and only written, over many power
 /// losses: how often each was whole.
