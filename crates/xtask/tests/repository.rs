@@ -12,17 +12,29 @@ fn read(file: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|error| panic!("cannot read {file}: {error}"))
 }
 
-#[test]
-fn readme_warns() {
-    let readme = String::from_utf8(read("README.md")).expect("README.md is not UTF-8");
-    // Line wrapping and quote marks must not matter.
-    let words = readme
-        .lines()
+/// The text of a Markdown file as words, so that line wrapping and quote marks
+/// do not matter.
+fn words(file: &str) -> String {
+    let text = String::from_utf8(read(file)).unwrap_or_else(|_| panic!("{file} is not UTF-8"));
+    text.lines()
         .flat_map(|line| line.trim_start_matches('>').split_whitespace())
         .collect::<Vec<_>>()
-        .join(" ");
-    assert!(words.contains(
+        .join(" ")
+}
+
+#[test]
+fn readme_warns() {
+    assert!(words("README.md").contains(
         "The format is not frozen, and Capsella must not yet hold the only copy of your passwords."
+    ));
+}
+
+/// Outside changes need an agreement with contributors first.
+#[test]
+fn outside_requests_wait() {
+    assert!(words("CONTRIBUTING.md").contains(
+        "Pull requests from outside are not accepted yet, because an agreement with \
+         contributors has to be ready first."
     ));
 }
 

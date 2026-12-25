@@ -8,6 +8,12 @@ its owner, syncs through any storage and needs no server.
 
 Nothing works yet: the `capsella` program only prints its version.
 
+## Documents
+
+- [Documentation](docs/README.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+
 ## License
 
 Licensing is per crate. The crates so far, `cli` and `xtask`, are under
