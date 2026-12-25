@@ -1,0 +1,85 @@
+//! `cargo xtask links`, checked through the built binary on sample trees.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+/// A folder that git must treat on its own, whatever surrounds the tests.
+fn command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    // Set by git for its hooks: they point at the outer repository.
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        command.env_remove(name);
+    }
+    command
+}
+
+/// A git checkout in a temporary folder, removed when dropped.
+struct Tree(PathBuf);
+
+impl Tree {
+    /// A checkout in which the given files are tracked.
+    fn new(name: &str, files: &[(&str, &str)]) -> Tree {
+        let folder = format!("links-{}-{name}", std::process::id());
+        let tree = Tree(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(folder));
+        fs::create_dir(&tree.0).expect("cannot create the tree");
+        for (file, text) in files {
+            tree.write(file, text.as_bytes());
+        }
+        tree.git(&["init", "--quiet"]);
+        tree.git(&["add", "--all", "--force"]);
+        tree
+    }
+
+    fn write(&self, file: &str, text: &[u8]) {
+        let path = self.0.join(file);
+        fs::create_dir_all(path.parent().expect("no parent")).expect("cannot create a folder");
+        fs::write(path, text).expect("cannot write a file");
+    }
+
+    fn git(&self, args: &[&str]) {
+        let status = command("git").arg("-C").arg(&self.0).args(args).status();
+        assert!(status.expect("cannot run git").success(), "git {args:?}");
+    }
+
+    /// Runs the command on the tree; returns its exit code and stderr.
+    fn run(&self) -> (Option<i32>, String) {
+        let output = command(env!("CARGO_BIN_EXE_capsella-xtask"))
+            .arg("links")
+            .arg(&self.0)
+            .output()
+            .expect("cannot run xtask");
+        let errors = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.code(), errors)
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn dead_inline_link_is_reported() {
+    let good = Tree::new(
+        "inline-good",
+        &[
+            (
+                "README.md",
+                "See [a](docs/a.md), [docs](docs/), ![b](b.png).\n",
+            ),
+            ("docs/a.md", "No links, only [brackets] (and these).\n"),
+            ("b.png", ""),
+        ],
+    );
+    assert_eq!(good.run(), (Some(0), String::new()));
+
+    let image = Tree::new("inline-image", &[("docs/a.MD", "![b](b.png)\n")]);
+    let (code, errors) = image.run();
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(
+        errors.contains("docs/a.MD:1: dead link `b.png`"),
+        "{errors}"
+    );
+}
