@@ -103,3 +103,27 @@ fn ignored_test_is_reported() {
     let expected = "scenarios not carried out:\n  open_vault\n  close_vault\n  wipe_vault\n";
     assert_eq!(output, expected);
 }
+
+#[test]
+fn mark_without_test_fails() {
+    let tree = Tree::new(
+        "no-follower",
+        "### open_vault\n### close_vault\n",
+        concat!(
+            "// scenario: open_vault\nfn helper() {}\n#[test]\nfn a() {}\n",
+            "// scenario: close_vault\n#[tokio::test(flavor = \"x\")]\nasync fn b() {}\n",
+            "// scenario: open_vault\n#[cfg(test)]\nmod tests {}\n",
+            "// scenario: open_vault\n",
+        ),
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for line in [1, 8, 11] {
+        let expected = format!("sample.rs:{line}: no test follows the mark `open_vault`");
+        assert!(errors.contains(&expected), "{errors}");
+    }
+    assert!(errors.contains("`open_vault` has no test"), "{errors}");
+    assert!(!errors.contains("close_vault"), "{errors}");
+}
