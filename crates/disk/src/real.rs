@@ -845,6 +845,21 @@ mod tests {
         system::open_folder(&pipe).unwrap_err();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn no_other_program_gets_what_is_open() {
+        let dir = TempDir::new();
+        let disk = RealDisk::new(dir.path());
+        let [file, root] = ["file", ""].map(|path| disk.resolve(path).unwrap());
+        let made = system::create_file(&file, false).unwrap();
+        let [reader, writer] = [false, true].map(|write| open_file(&file, write).unwrap());
+        let folder = system::open_folder(&root).unwrap();
+        for opened in [made, reader, writer, folder] {
+            let flags = rustix::io::fcntl_getfd(opened).unwrap();
+            assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
+        }
+    }
+
     /// Not every file system tells in the listing what has a name.
     #[cfg(unix)]
     #[test]
