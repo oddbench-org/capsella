@@ -490,3 +490,32 @@ fn crates_outside_the_crate_folders_are_reported() {
     let (code, errors) = probe.run();
     assert_eq!(code, Some(0), "{errors}");
 }
+
+/// Crates that look less like network crates than they are.
+#[test]
+fn less_obvious_network_crates_are_known() {
+    let names = [
+        "ftp",
+        "hickory-proto",
+        "libp2p",
+        "libssh2-sys",
+        "openssl",
+        "quiche",
+        "tiny_http",
+    ];
+    let mut probe = Probe::new("named");
+    let mut manifest = String::from("[dependencies]\n");
+    for name in names {
+        probe.package(&format!("outside/{name}"), name, "");
+        manifest += &format!("{name} = {{ path = \"../../../outside/{name}\" }}\n");
+    }
+    probe.member("vault", &manifest);
+
+    let (code, errors) = probe.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for name in names {
+        let expected = format!("capsella-vault -> {name}: a network crate");
+        assert!(errors.contains(&expected), "{name}: {errors}");
+    }
+}
