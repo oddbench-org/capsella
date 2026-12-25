@@ -2,7 +2,21 @@
 //!
 //! The rules read `cargo metadata` of the whole workspace, with all features
 //! and for every platform, and go by the names and folders of the crates.
+//! They follow normal and build dependencies, direct and indirect, and leave
+//! dev-dependencies out. A rule for a crate that is not there yet holds.
+//!
+//! It can complain about more than a release holds: all features of all members
+//! count at once, and so does a feature that only a dev-dependency turns on in
+//! another crate.
+//!
+//! What the command cannot see:
+//! - a network crate that `NETWORK` does not name;
+//! - network use through `std`, system calls, foreign libraries or a program
+//!   that is run;
+//! - code taken from another folder with `#[path]` or `include!`;
+//! - what a build script downloads or compiles by itself.
 
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
@@ -11,13 +25,47 @@ use std::process::{Command, ExitCode};
 
 use serde_json::Value;
 
+/// The crates that keys or records pass through.
+const OFFLINE: [&str; 6] = [
+    "capsella-crypto",
+    "capsella-exchange",
+    "capsella-format",
+    "capsella-model",
+    "capsella-store",
+    "capsella-vault",
+];
+
+/// Crates that open connections or speak a network protocol.
+const NETWORK: &str = "actix-web async-io async-net async-std attohttpc axum curl curl-sys \
+    h2 h3 hickory-resolver hyper isahc lettre minreq mio native-tls object_store opendal \
+    quinn reqwest russh rustls smol socket2 ssh2 suppaftp surf tokio tonic \
+    trust-dns-resolver tungstenite ureq warp";
+
+/// A member that `applies` to must not depend on a crate that it `forbids`.
+struct Rule {
+    applies: fn(&Node) -> bool,
+    forbids: fn(&Node) -> bool,
+    broken: &'static str,
+}
+
+const RULES: &[Rule] = &[Rule {
+    applies: |from| OFFLINE.contains(&from.name),
+    forbids: |to| NETWORK.split_whitespace().any(|name| name == to.name),
+    broken: "a network crate in a crate that stays offline",
+}];
+
 /// A crate as the rules see it.
 struct Node<'a> {
     name: &'a str,
     /// The folder of its manifest.
     folder: &'a Path,
     member: bool,
+    /// The ids of its normal and build dependencies.
+    deps: Vec<&'a str>,
 }
+
+/// Every crate of the dependency graph, by its id.
+type Crates<'a> = BTreeMap<&'a str, Node<'a>>;
 
 fn list<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
     let found = value[key].as_array();
@@ -47,24 +95,56 @@ fn metadata(root: &Path) -> Result<Value, String> {
         .map_err(|error| format!("cannot parse cargo metadata: {error}"))
 }
 
-fn crates(metadata: &Value) -> Result<Vec<Node<'_>>, String> {
+fn crates(metadata: &Value) -> Result<Crates<'_>, String> {
     let members = list(metadata, "workspace_members")?;
-    list(metadata, "packages")?
-        .iter()
-        .map(|package| {
-            let manifest = Path::new(text(package, "manifest_path")?);
-            Ok(Node {
-                name: text(package, "name")?,
-                folder: manifest.parent().ok_or("a manifest is in no folder")?,
-                member: members.contains(&package["id"]),
-            })
-        })
-        .collect()
+    let mut crates = Crates::new();
+    for package in list(metadata, "packages")? {
+        let manifest = Path::new(text(package, "manifest_path")?);
+        let node = Node {
+            name: text(package, "name")?,
+            folder: manifest.parent().ok_or("a manifest is in no folder")?,
+            member: members.contains(&package["id"]),
+            deps: Vec::new(),
+        };
+        crates.insert(text(package, "id")?, node);
+    }
+    for resolved in list(&metadata["resolve"], "nodes")? {
+        let mut deps = Vec::new();
+        for dep in list(resolved, "deps")? {
+            if list(dep, "dep_kinds")?.iter().any(|k| k["kind"] != "dev") {
+                deps.push(text(dep, "pkg")?);
+            }
+        }
+        let node = crates.get_mut(text(resolved, "id")?);
+        node.ok_or("cargo metadata resolves an unknown crate")?.deps = deps;
+    }
+    Ok(crates)
+}
+
+/// The shortest path from `from` to each forbidden crate that it depends on.
+fn paths(crates: &Crates, from: &str, forbids: fn(&Node) -> bool) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::from([from]);
+    let mut queue = VecDeque::from([(from, crates[from].name.to_string())]);
+    while let Some((id, path)) = queue.pop_front() {
+        for &dep in &crates[id].deps {
+            if !seen.insert(dep) {
+                continue;
+            }
+            let path = format!("{path} -> {}", crates[dep].name);
+            if forbids(&crates[dep]) {
+                found.push(path);
+            } else {
+                queue.push_back((dep, path));
+            }
+        }
+    }
+    found
 }
 
 /// The rules would miss a crate that is not a member or has another name, so
 /// every crate folder has to hold a member that is named after it.
-fn folders(root: &Path, crates: &[Node]) -> Result<Vec<String>, String> {
+fn folders(root: &Path, crates: &Crates) -> Result<Vec<String>, String> {
     let mut problems = Vec::new();
     for parent in ["crates", "crates/providers"] {
         let cannot_read = |error| format!("cannot read {parent}: {error}");
@@ -88,7 +168,7 @@ fn folders(root: &Path, crates: &[Node]) -> Result<Vec<String>, String> {
             let name = entry.file_name();
             let shown = format!("{parent}/{}", name.display());
             let expected = format!("capsella-{}", name.display());
-            match crates.iter().find(|c| c.member && c.folder == folder) {
+            match crates.values().find(|c| c.member && c.folder == folder) {
                 None => problems.push(format!(
                     "{shown}: not a member of the workspace, so no rule sees it"
                 )),
@@ -109,7 +189,16 @@ fn check(root: &Path) -> Result<Vec<String>, String> {
     let metadata = metadata(root)?;
     let crates = crates(&metadata)?;
     let workspace = Path::new(text(&metadata, "workspace_root")?);
-    folders(workspace, &crates)
+    let mut problems = folders(workspace, &crates)?;
+    for rule in RULES {
+        for (id, from) in &crates {
+            if from.member && (rule.applies)(from) {
+                let found = paths(&crates, id, rule.forbids);
+                problems.extend(found.iter().map(|path| format!("{path}: {}", rule.broken)));
+            }
+        }
+    }
+    Ok(problems)
 }
 
 /// Runs the command on this repository, or on the tree given as the argument.
