@@ -58,6 +58,10 @@ fn parse(text: &str) -> Vec<(usize, String)> {
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
     let parser = Parser::new_ext(text, options);
+    for (_, definition) in parser.reference_definitions().iter() {
+        let start = line(definition.span.start);
+        links.push((start, definition.dest.to_string()));
+    }
     for (event, range) in parser.into_offset_iter() {
         if let Event::Start(
             Tag::Link {
@@ -75,6 +79,7 @@ fn parse(text: &str) -> Vec<(usize, String)> {
             links.push((line(range.start), dest_url.to_string()));
         }
     }
+    links.sort();
     links
 }
 
