@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use capsella_xtask::{borrowed, licenses, links, rules, scenarios};
+use capsella_xtask::{borrowed, licenses, links, rules, scenarios, upstream};
 
 /// One `cargo xtask` command.
 struct Command {
@@ -32,6 +32,10 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "links",
         run: links::run,
+    },
+    Command {
+        name: "upstream",
+        run: upstream::run,
     },
 ];
 

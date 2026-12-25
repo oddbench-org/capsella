@@ -1,0 +1,101 @@
+//! `cargo xtask upstream`, checked through the built binary on repositories made
+//! for each test.
+
+mod common;
+
+use std::process::Output;
+
+use common::{Sample, command};
+
+/// The repository that the clone `clatra` beside `capsella` comes from.
+const ORIGIN: &str = "clatra-origin";
+
+const COPIED: &str = "crates/core/src/cbor.rs";
+const TAKEN: &str = "crates/core/src/aead.rs";
+const READ_ONLY: &str = "crates/core/src/keys.rs";
+
+impl Sample {
+    /// A source with one commit and its clone. Lines of `COPIED` are here,
+    /// `TAKEN` is to be taken, and `READ_ONLY` was only read.
+    fn upstream(name: &str) -> Sample {
+        let sample = Sample::empty(&format!("upstream-{name}"));
+        for file in [COPIED, TAKEN, READ_ONLY] {
+            sample.write(&format!("{ORIGIN}/{file}"), "one\ntwo\nthree\n");
+        }
+        sample.commit(ORIGIN);
+        sample.git("", &["clone", "--quiet", ORIGIN, "clatra"]);
+        sample.borrow(&sample.head());
+        sample
+    }
+
+    /// Writes `BORROWED.md` with this commit recorded for each file.
+    fn borrow(&self, since: &str) {
+        let source =
+            |file: &str| format!("oddbench-org/clatra {file}#L1-L2 at {since}, Apache-2.0");
+        let text = format!(
+            "# Borrowed code\n\n## In this repository\n\n\
+             - `crates/format/src/cbor.rs`: a sample.\n\n  `// From {}.`\n\n\
+             ## Decisions\n\n### 1. Sample\n\n\
+             - with changes, for `crypto`: `{}`\n  A sample.\n\
+             - anew, for `crypto`: `{}`\n  A sample.\n",
+            source(COPIED),
+            source(TAKEN),
+            source(READ_ONLY),
+        );
+        self.write("capsella/BORROWED.md", &text);
+    }
+
+    fn head(&self) -> String {
+        self.git(ORIGIN, &["rev-parse", "HEAD"]).trim().to_string()
+    }
+
+    /// Commits what was done in the source, fetches it into the clone and
+    /// returns its hash.
+    fn publish(&self, subject: &str) -> String {
+        self.git(ORIGIN, &["add", "--all"]);
+        self.git(ORIGIN, &["commit", "--quiet", "--message", subject]);
+        self.git("clatra", &["fetch", "--quiet"]);
+        self.head()
+    }
+
+    fn change(&self, files: &[&str], subject: &str) -> String {
+        for file in files {
+            self.write(&format!("{ORIGIN}/{file}"), &format!("{subject}\n"));
+        }
+        self.publish(subject)
+    }
+
+    fn output(&self) -> Output {
+        command(env!("CARGO_BIN_EXE_capsella-xtask"))
+            .arg("upstream")
+            .arg(self.0.join("capsella"))
+            .output()
+            .expect("cannot run xtask")
+    }
+
+    /// The report of a run that must succeed.
+    fn report(&self) -> String {
+        let output = self.output();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{errors}");
+        String::from_utf8(output.stdout).expect("not UTF-8")
+    }
+}
+
+#[test]
+fn lists_only_borrowed_paths() {
+    let sample = Sample::upstream("borrowed-paths");
+    assert_eq!(sample.report(), "");
+
+    let other = sample.change(&[READ_ONLY, "README.md"], "Change what was only read");
+    assert_eq!(sample.report(), "");
+
+    let borrowed = sample.change(&[COPIED, TAKEN], "Change what is borrowed");
+    let report = sample.report();
+    let listed = format!(
+        "\n## oddbench-org/clatra\n\n    {borrowed} Change what is borrowed\n      \
+         {TAKEN}\n      {COPIED}\n"
+    );
+    assert!(report.ends_with(&listed), "{report}");
+    assert!(!report.contains(&other), "{report}");
+}
