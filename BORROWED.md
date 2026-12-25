@@ -281,3 +281,25 @@ has at that commit. Whether code is here is said only in `In this repository`.
 - anew, for `crypto`: `oddbench-org/clatra vectors/v1/header.json#L1-L233 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, GPL-3.0-only`
   The license allows no copy in a library. That a signature stays the same
   through a change is tested with a fixed key and message.
+
+## Lists
+
+Lists of words and passwords, which are not code, for the crate `crypto`. A list
+and the exact text of its license enter in one commit and lie in one folder.
+From the first list on, the crate names the license `Apache-2.0 AND MIT`. The
+texts also go with every program that contains the lists.
+
+### Words of BIP-39
+
+- list: `trezor/python-mnemonic src/mnemonic/wordlist/english.txt at b57a5ad77a981e743f4167ab2f7927a55c1e82a8, MIT`
+  SHA-256 `2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda`.
+- notice: `trezor/python-mnemonic LICENSE at b57a5ad77a981e743f4167ab2f7927a55c1e82a8, MIT`
+  SHA-256 `d5e3c7c62a84e80073201e2f6e5130e9e6804fa05f8ac4f8b26a13c7d3969697`.
+
+### Common passwords
+
+- list: `oddbench-org/kamori packages/kamori-crypto/data/common-passwords-15.bin at fd8025bb56bbc4af84b1ef086f82b324627f99918397ee1e05913697b262d918, MIT`
+  SHA-256 `872a2059ac6a348daae5c56442474bf590ca06d9a82f4bcbb73b26bd244d5a16`.
+  Made from `danielmiessler/SecLists Passwords/Common-Credentials/xato-net-10-million-passwords-1000000.txt at 2c7167351fd21706c6ea1cace7aef56d2b09361e, MIT`.
+- notice: `danielmiessler/SecLists LICENSE at 2c7167351fd21706c6ea1cace7aef56d2b09361e, MIT`
+  SHA-256 `3dbdc93d5f8829de0941744841730a09c106d0732e5ae0e98ca1d77be7ded66c`.

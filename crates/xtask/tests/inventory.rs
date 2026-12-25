@@ -2,7 +2,9 @@
 //! decided about each.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
 
 /// The topics of the design, each with the files that must be judged for it.
 const TOPICS: [(&str, &[&str]); 17] = [
@@ -318,5 +320,159 @@ fn source_tests_are_recorded() {
         let is_code = source.path.ends_with(".rs") || source.path.ends_with(".py");
         let has_passed = folder.tests.is_some_and(|(ok, bad)| ok > 0 && bad == 0);
         assert!(has_passed || !is_code, "no passed tests for {source:?}");
+    }
+}
+
+/// A file of another repository, known by its digest.
+struct Text<'a> {
+    source: &'a str,
+    sha256: &'a str,
+}
+
+impl Text<'_> {
+    fn name(&self) -> &str {
+        let path = self.source.split(" at ").next().unwrap_or_default();
+        path.rsplit('/').next().unwrap_or_default()
+    }
+}
+
+/// A list of words or passwords, and the text of its license.
+struct List<'a> {
+    list: Text<'a>,
+    notice: Text<'a>,
+}
+
+/// Under `Lists`, each `- list: ` is followed by its `- notice: `. Both begin with
+/// the source and the SHA-256 of the file, each between backquotes.
+fn lists(inventory: &str) -> Vec<List<'_>> {
+    let mut items = section(inventory, "Lists").split("\n- ").skip(1);
+    let mut lists = Vec::new();
+    while let Some(list) = items.next() {
+        let notice = items.next().expect("a list without a notice");
+        let [list, notice] = [("list: `", list), ("notice: `", notice)].map(|(kind, item)| {
+            let marked: Vec<&str> = item.split('`').skip(1).step_by(2).collect();
+            assert!(item.starts_with(kind) && marked.len() >= 2, "{item}");
+            let (source, sha256) = (marked[0], marked[1]);
+            let commit = source.split([' ', ',']).nth(3).unwrap_or_default();
+            let is_full = is_hash(commit, 40) || is_hash(commit, 64);
+            assert!(is_full && is_hash(sha256, 64), "not a full hash: {item}");
+            Text { source, sha256 }
+        });
+        lists.push(List { list, notice });
+    }
+    lists
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Every file below `folder` with its digest, without build output and what is
+/// hidden.
+fn files(folder: &Path) -> Vec<(PathBuf, String)> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(folder).expect("cannot list a folder") {
+        let entry = entry.expect("cannot list a folder");
+        let name = entry.file_name();
+        if name == "target" || name.as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        if entry.file_type().expect("no file type").is_dir() {
+            files.extend(self::files(&entry.path()));
+        } else {
+            let bytes = fs::read(entry.path()).expect("cannot read a file");
+            files.push((entry.path(), sha256(&bytes)));
+        }
+    }
+    files
+}
+
+/// Lists that are not as recorded or lack the exact text of their license beside
+/// them, and such texts without a list.
+fn wrong_notices(root: &Path, lists: &[List]) -> Vec<String> {
+    let files = files(root);
+    let mut wrong = Vec::new();
+    for (path, digest) in &files {
+        let is_beside = |wanted: &str| {
+            let is_wanted = |(other, found): &(PathBuf, String)| {
+                other.parent() == path.parent() && found == wanted
+            };
+            files.iter().any(is_wanted)
+        };
+        let file = path.strip_prefix(root).expect("outside").display();
+        let file = file.to_string().replace('\\', "/");
+        for List { list, notice } in lists {
+            if digest == list.sha256 {
+                if !is_beside(notice.sha256) {
+                    wrong.push(format!("{file} needs beside it: {}", notice.source));
+                }
+            } else if path.ends_with(list.name()) {
+                wrong.push(format!("{file} is not {}", list.source));
+            } else if digest == notice.sha256 && !is_beside(list.sha256) {
+                wrong.push(format!("{file} has no list beside it"));
+            }
+        }
+    }
+    wrong.sort();
+    wrong
+}
+
+/// A list needs the exact text of its license beside it, from the first day on.
+#[test]
+fn notices_copied() {
+    let inventory = inventory();
+    let recorded = lists(&inventory);
+    let names: Vec<&str> = recorded.iter().map(|list| list.list.name()).collect();
+    assert_eq!(names, ["english.txt", "common-passwords-15.bin"]);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert_eq!(wrong_notices(&root, &recorded), [""; 0]);
+
+    let digests = [sha256(b"zoo"), sha256(b"MIT")];
+    let sample = [List {
+        list: Text {
+            source: "a/b words/zoo.txt at 1",
+            sha256: &digests[0],
+        },
+        notice: Text {
+            source: "a/b LICENSE at 1",
+            sha256: &digests[1],
+        },
+    }];
+    let folder = format!("notices-{}", std::process::id());
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(folder);
+    // Each file with its text, and what is wrong.
+    type Files = &'static [(&'static str, &'static str)];
+    let samples: [(Files, &[&str]); 5] = [
+        (&[("x/zoo.txt", "zoo"), ("x/LICENSE", "MIT")], &[]),
+        (
+            &[("x/zoo.txt", "zoo"), ("y/LICENSE", "MIT")],
+            &[
+                "x/zoo.txt needs beside it: a/b LICENSE at 1",
+                "y/LICENSE has no list beside it",
+            ],
+        ),
+        (
+            &[("x/renamed", "zoo"), ("x/LICENSE", "MIT, changed")],
+            &["x/renamed needs beside it: a/b LICENSE at 1"],
+        ),
+        (
+            &[("x/zoo.txt", "zoo, changed")],
+            &["x/zoo.txt is not a/b words/zoo.txt at 1"],
+        ),
+        (
+            &[("x/LICENSE", "MIT")],
+            &["x/LICENSE has no list beside it"],
+        ),
+    ];
+    for (files, wrong) in samples {
+        for (file, text) in files {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().expect("no parent")).expect("cannot create a folder");
+            fs::write(path, text).expect("cannot write a file");
+        }
+        let found = wrong_notices(&root, &sample);
+        fs::remove_dir_all(&root).expect("cannot remove the sample");
+        assert_eq!(found, wrong, "{files:?}");
     }
 }
