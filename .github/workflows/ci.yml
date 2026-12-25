@@ -27,7 +27,6 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      - run: cargo xtask borrowed
       # Passes only if the build fails, and fails because of the guard.
       - name: A release build is refused
         run: |
@@ -85,10 +84,32 @@ jobs:
           tar -xzf "$file" -C "$RUNNER_TEMP" --strip-components=1 "$name/cargo-deny"
       - run: '"$RUNNER_TEMP/cargo-deny" --locked check licenses sources'
 
+  borrowed:
+    name: Borrowed code
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Any commit can be the one that brought a copy.
+          fetch-depth: 0
+      # Beside this repository, where the check looks for them. A commit that is
+      # not in the main branch of its source is not there.
+      - name: Clone the sources
+        run: |
+          for repository in clatra hikae kamori; do
+            git clone --quiet --no-checkout --single-branch \
+              "https://github.com/oddbench-org/$repository" "../$repository"
+          done
+      - run: rustup toolchain install
+      - run: rustc --version
+      - run: cargo xtask borrowed
+
   # The required check. Every new job must be added to `needs`.
   ci:
     name: CI
-    needs: [linux, macos, windows, dependencies]
+    needs: [linux, macos, windows, dependencies, borrowed]
     # A skipped required check counts as passed, so this job must always run.
     if: always()
     runs-on: ubuntu-latest
