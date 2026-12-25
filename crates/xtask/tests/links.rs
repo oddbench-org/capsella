@@ -245,3 +245,16 @@ fn slash_after_a_file_is_dead() {
     assert!(errors.contains("a.md:1: dead link `d/b.md/`"), "{errors}");
     assert_eq!(errors.matches("dead link").count(), 1, "{errors}");
 }
+
+#[test]
+fn dead_reference_definition_is_reported() {
+    let text = "[a][one] [two]\n\n[one]: a.md\n> - [two]: <two> \"title\"\n  [three]:\n  three\n[^1]: note\n";
+    let tree = Tree::new("reference", &[("a.md", text)]);
+
+    let (code, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("a.md:4: dead link `two`"), "{errors}");
+    assert!(errors.contains("a.md:5: dead link `three`"), "{errors}");
+    assert_eq!(errors.matches("dead link").count(), 2, "{errors}");
+}
