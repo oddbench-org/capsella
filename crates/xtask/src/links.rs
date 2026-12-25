@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
+use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Options, Parser, Tag};
 
 /// The files that git tracks, relative to `root`, which must be the top of a
 /// checkout: git is not left to look for one further up.
@@ -50,17 +50,34 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// The destinations of the links and images, with their line numbers.
-fn parse(text: &str) -> Vec<(usize, String)> {
-    let mut links = Vec::new();
+/// What a Markdown file points to, and what in it can be pointed to.
+#[derive(Default)]
+struct Document {
+    /// Destinations of links, images and reference definitions, with lines.
+    links: Vec<(usize, String)>,
+    /// Labels of references that have no definition, with lines.
+    undefined: Vec<(usize, String)>,
+}
+
+/// Reads a file as GitHub would.
+fn parse(text: &str) -> Document {
+    let mut document = Document::default();
     let line = |at: usize| text[..at].matches('\n').count() + 1;
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
-    let parser = Parser::new_ext(text, options);
+    let mut missing = |broken: BrokenLink<'_>| -> Option<(CowStr<'_>, CowStr<'_>)> {
+        // Brackets alone are ordinary text.
+        if matches!(broken.link_type, LinkType::Reference | LinkType::Collapsed) {
+            let label = broken.reference.to_string();
+            document.undefined.push((line(broken.span.start), label));
+        }
+        None
+    };
+    let parser = Parser::new_with_broken_link_callback(text, options, Some(&mut missing));
     for (_, definition) in parser.reference_definitions().iter() {
         let start = line(definition.span.start);
-        links.push((start, definition.dest.to_string()));
+        document.links.push((start, definition.dest.to_string()));
     }
     for (event, range) in parser.into_offset_iter() {
         if let Event::Start(
@@ -76,11 +93,12 @@ fn parse(text: &str) -> Vec<(usize, String)> {
             },
         ) = event
         {
-            links.push((line(range.start), dest_url.to_string()));
+            let link = (line(range.start), dest_url.to_string());
+            document.links.push(link);
         }
     }
-    links.sort();
-    links
+    document.links.sort();
+    document
 }
 
 /// Where a link in `file` leads, as git names it; the root is "". `None` if it
@@ -144,7 +162,11 @@ fn check(root: &Path) -> Result<(), String> {
         if !markdown(file) {
             continue;
         }
-        for (line, link) in parse(&read(root, file)?) {
+        let document = parse(&read(root, file)?);
+        for (line, label) in document.undefined {
+            problems.push(format!("{file}:{line}: undefined reference `{label}`"));
+        }
+        for (line, link) in document.links {
             if !external(&link) && dead(root, &files, file, &link)? {
                 problems.push(format!("{file}:{line}: dead link `{link}`"));
             }
