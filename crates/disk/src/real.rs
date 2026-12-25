@@ -17,7 +17,7 @@
 //! stored together with its file, see `rename`, and a removed one can come back.
 
 use std::{
-    fs::{self, File, OpenOptions, TryLockError},
+    fs::{File, TryLockError},
     io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
@@ -27,6 +27,7 @@ use std::{
 };
 
 use crate::{Disk, Lock, NodeKind, components, too_large};
+use system::Place;
 
 /// A directory of the operating system.
 ///
@@ -42,39 +43,27 @@ impl RealDisk {
         RealDisk { root: root.into() }
     }
 
-    fn resolve(&self, path: &str) -> io::Result<PathBuf> {
-        let mut full = self.root.clone();
-        for part in components(path)? {
-            full.push(part);
-            match fs::symlink_metadata(&full) {
-                Ok(meta) if meta.is_symlink() => {
-                    let text = "symbolic link inside the storage";
-                    return Err(io::Error::new(ErrorKind::InvalidInput, text));
-                }
-                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-        }
-        Ok(full)
+    fn resolve(&self, path: &str) -> io::Result<Place> {
+        system::find(&self.root, &components(path)?)
     }
 
     /// Opens an existing regular file. The look at the name tells links, folders
     /// and the rest apart in the same way on every system; [`open_file`] is for
     /// what takes the name after that.
-    fn open(&self, path: &str, options: &mut OpenOptions) -> io::Result<File> {
-        let full = self.resolve(path)?;
-        if !fs::symlink_metadata(&full)?.is_file() {
+    fn open(&self, path: &str, for_writing: bool) -> io::Result<File> {
+        let place = self.resolve(path)?;
+        if system::kind(&place)? != NodeKind::File {
             return Err(not_a_file());
         }
-        open_file(&full, options)
+        open_file(&place, for_writing)
     }
 
     fn reader(&self, path: &str) -> io::Result<File> {
-        self.open(path, OpenOptions::new().read(true))
+        self.open(path, false)
     }
 
     fn writer(&self, path: &str) -> io::Result<File> {
-        self.open(path, OpenOptions::new().write(true))
+        self.open(path, true)
     }
 
     /// `renamed` is what an exclusive rename has said.
@@ -83,7 +72,7 @@ impl RealDisk {
             Err(e) if e.kind() == ErrorKind::Unsupported => {}
             renamed => return renamed,
         }
-        match fs::symlink_metadata(self.resolve(to)?) {
+        match system::kind(&self.resolve(to)?) {
             Err(e) if e.kind() == ErrorKind::NotFound => self.rename(from, to),
             Err(e) => Err(e),
             Ok(_) => Err(ErrorKind::AlreadyExists.into()),
@@ -95,13 +84,146 @@ fn not_a_file() -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, "not a file")
 }
 
+fn a_link() -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, "symbolic link inside the storage")
+}
+
 /// Opens a regular file and nothing else, whatever was seen under its name before.
-fn open_file(full: &Path, options: &mut OpenOptions) -> io::Result<File> {
-    let file = open_itself(full, options)?;
+fn open_file(place: &Place, for_writing: bool) -> io::Result<File> {
+    let file = system::open_itself(place, for_writing)?;
     if !file.metadata()?.is_file() {
         return Err(not_a_file());
     }
     Ok(file)
+}
+
+/// What is asked of the system. A place is a path, so what is under it can change
+/// between the look and the work.
+mod system {
+    use std::fs::{self, OpenOptions};
+    pub use std::fs::{remove_file, rename};
+
+    use super::*;
+
+    pub type Place = PathBuf;
+
+    pub fn find(root: &Path, parts: &[&str]) -> io::Result<Place> {
+        let mut full = root.to_path_buf();
+        for part in parts {
+            full.push(part);
+            match kind(&full) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(full)
+    }
+
+    /// What has this name. A link is an error.
+    pub fn kind(place: &Path) -> io::Result<NodeKind> {
+        let found = fs::symlink_metadata(place)?;
+        if found.is_symlink() {
+            return Err(a_link());
+        }
+        Ok(node_kind(found.file_type()))
+    }
+
+    fn node_kind(kind: fs::FileType) -> NodeKind {
+        if kind.is_file() {
+            NodeKind::File
+        } else if kind.is_dir() {
+            NodeKind::Directory
+        } else {
+            NodeKind::Other
+        }
+    }
+
+    /// Opens what has this name: a link is an error, and a pipe does not block.
+    #[cfg(unix)]
+    pub fn open_itself(place: &Path, for_writing: bool) -> io::Result<File> {
+        use rustix::fs::{OFlags, fcntl_setfl};
+        use std::os::unix::fs::OpenOptionsExt;
+        let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        let file = OpenOptions::new()
+            .read(!for_writing)
+            .write(for_writing)
+            .custom_flags(flags.bits().cast_signed())
+            .open(place)?;
+        // Only the opening must not wait. Some file systems would refuse to read.
+        fcntl_setfl(&file, OFlags::empty())?;
+        Ok(file)
+    }
+
+    /// Windows has a flag for links, but it also switches off what brings the
+    /// contents of files that are kept elsewhere, as in a cloud.
+    #[cfg(not(unix))]
+    pub fn open_itself(place: &Path, for_writing: bool) -> io::Result<File> {
+        let mut options = OpenOptions::new();
+        options.read(!for_writing).write(for_writing).open(place)
+    }
+
+    /// Opens a folder and nothing else; a pipe does not block. Whoever puts one there
+    /// must not make a flush fail: that counts against everything that is stored at
+    /// the moment.
+    #[cfg(unix)]
+    pub fn open_folder(place: &Path, may_be_link: bool) -> io::Result<File> {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut flags = OFlags::DIRECTORY;
+        flags.set(OFlags::NOFOLLOW, !may_be_link);
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(flags.bits().cast_signed())
+            .open(place)
+    }
+
+    pub fn list(place: &Path) -> io::Result<Vec<(String, NodeKind)>> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(place)? {
+            let entry = entry?;
+            let kind = node_kind(entry.file_type()?);
+            found.push(match entry.file_name().into_string() {
+                Ok(name) => (name, kind),
+                Err(name) => (name.to_string_lossy().into_owned(), NodeKind::Other),
+            });
+        }
+        Ok(found)
+    }
+
+    pub fn create_dir(place: &Path) -> io::Result<()> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.recursive(false).create(place)
+    }
+
+    pub fn create_file(place: &Path) -> io::Result<File> {
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.write(true).create_new(true).open(place)
+    }
+
+    /// `Unsupported` on exFAT and FAT32 on macOS, and on some network drives.
+    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+    pub fn rename_exclusively(from: &Path, to: &Path) -> io::Result<()> {
+        use rustix::{
+            fs::{CWD, RenameFlags, renameat_with},
+            io::Errno,
+        };
+        renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(|e| match e {
+            // Linux says this for a file system that has no such rename, and for a
+            // real mistake too: then the other rename says it again.
+            Errno::INVAL => ErrorKind::Unsupported.into(),
+            e => e.into(),
+        })
+    }
+
+    /// The standard library has none.
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+    pub fn rename_exclusively(_: &Path, _: &Path) -> io::Result<()> {
+        Err(ErrorKind::Unsupported.into())
+    }
 }
 
 /// `len` is how long the file was a moment ago.
@@ -118,42 +240,6 @@ fn read_whole(file: impl Read, len: u64, limit: u64) -> io::Result<Vec<u8>> {
         return Err(too_large());
     }
     Ok(bytes)
-}
-
-/// Opens what has this name: a link is an error, and a pipe does not block.
-#[cfg(unix)]
-fn open_itself(full: &Path, options: &mut OpenOptions) -> io::Result<File> {
-    use rustix::fs::{OFlags, fcntl_setfl};
-    use std::os::unix::fs::OpenOptionsExt;
-    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    let file = options
-        .custom_flags(flags.bits().cast_signed())
-        .open(full)?;
-    // Only the opening must not wait. Some file systems would refuse to read.
-    fcntl_setfl(&file, OFlags::empty())?;
-    Ok(file)
-}
-
-/// Windows has a flag for links too, but it also switches off what brings the
-/// contents of files that are kept elsewhere, as in a cloud.
-#[cfg(not(unix))]
-fn open_itself(full: &Path, options: &mut OpenOptions) -> io::Result<File> {
-    options.open(full)
-}
-
-/// Opens a folder and nothing else; a pipe does not block. Whoever puts one there
-/// must not make a flush fail: that counts against everything that is stored at
-/// the moment.
-#[cfg(unix)]
-fn open_folder(full: &Path, may_be_link: bool) -> io::Result<File> {
-    use rustix::fs::OFlags;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut flags = OFlags::DIRECTORY;
-    flags.set(OFlags::NOFOLLOW, !may_be_link);
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(flags.bits().cast_signed())
-        .open(full)
 }
 
 /// A locked file. Closing it is not enough: a program that is just being started
@@ -219,27 +305,6 @@ fn or_plainly(flushed: io::Result<()>, file: &File) -> io::Result<()> {
     }
 }
 
-/// `Unsupported` on exFAT and FAT32 on macOS, and on some network drives.
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
-fn rename_exclusively(from: &Path, to: &Path) -> io::Result<()> {
-    use rustix::{
-        fs::{CWD, RenameFlags, renameat_with},
-        io::Errno,
-    };
-    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(|e| match e {
-        // Linux says this for a file system that has no such rename, and for a
-        // real mistake too: then the other rename says it again.
-        Errno::INVAL => ErrorKind::Unsupported.into(),
-        e => e.into(),
-    })
-}
-
-/// The standard library has none.
-#[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
-fn rename_exclusively(_: &Path, _: &Path) -> io::Result<()> {
-    Err(ErrorKind::Unsupported.into())
-}
-
 impl Disk for RealDisk {
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
         let file = self.reader(path)?;
@@ -260,33 +325,15 @@ impl Disk for RealDisk {
     }
 
     fn list(&self, dir: &str) -> io::Result<Vec<(String, NodeKind)>> {
-        let mut found = Vec::new();
-        for entry in fs::read_dir(self.resolve(dir)?)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            found.push(match entry.file_name().into_string() {
-                Ok(name) if kind.is_file() => (name, NodeKind::File),
-                Ok(name) if kind.is_dir() => (name, NodeKind::Directory),
-                Ok(name) => (name, NodeKind::Other),
-                Err(name) => (name.to_string_lossy().into_owned(), NodeKind::Other),
-            });
-        }
-        Ok(found)
+        system::list(&self.resolve(dir)?)
     }
 
     fn create_dir(&self, path: &str) -> io::Result<()> {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.recursive(false).create(self.resolve(path)?)
+        system::create_dir(&self.resolve(path)?)
     }
 
     fn create(&self, path: &str, content: &[u8]) -> io::Result<()> {
-        let mut options = OpenOptions::new();
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let new = options.write(true).create_new(true);
-        new.open(self.resolve(path)?)?.write_all(content)
+        system::create_file(&self.resolve(path)?)?.write_all(content)
     }
 
     fn write_at(&self, path: &str, offset: u64, bytes: &[u8]) -> io::Result<()> {
@@ -301,23 +348,24 @@ impl Disk for RealDisk {
 
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         let to = self.resolve(to)?;
-        fs::rename(self.resolve(from)?, &to)?;
-        if cfg!(windows) && to.is_file() {
+        system::rename(&self.resolve(from)?, &to)?;
+        #[cfg(windows)]
+        if to.is_file() {
             // `sync_dir` can do nothing there. Flushing the file should also flush
             // the journal of the file system with the new name. A folder
             // cannot be opened for that.
-            FLUSHES.flush(&open_file(&to, OpenOptions::new().write(true))?)?;
+            FLUSHES.flush(&open_file(&to, true)?)?;
         }
         Ok(())
     }
 
     fn rename_new(&self, from: &str, to: &str) -> io::Result<()> {
-        let renamed = rename_exclusively(&self.resolve(from)?, &self.resolve(to)?);
+        let renamed = system::rename_exclusively(&self.resolve(from)?, &self.resolve(to)?);
         self.or_look_first(renamed, from, to)
     }
 
     fn remove_file(&self, path: &str) -> io::Result<()> {
-        fs::remove_file(self.resolve(path)?)
+        system::remove_file(&self.resolve(path)?)
     }
 
     fn sync(&self, path: &str) -> io::Result<()> {
@@ -328,7 +376,7 @@ impl Disk for RealDisk {
     #[cfg(unix)]
     fn sync_dir(&self, path: &str) -> io::Result<()> {
         // The root may be a link.
-        let folder = open_folder(&self.resolve(path)?, path.is_empty())?;
+        let folder = system::open_folder(&self.resolve(path)?, path.is_empty())?;
         FLUSHES.flush(&folder)
     }
 
@@ -404,15 +452,15 @@ mod tests {
     fn exclusive_rename_replaces_nothing() {
         let dir = TempDir::new();
         let [new, taken, free] = ["new", "taken", "free"].map(|name| dir.path().join(name));
-        fs::write(&new, b"new").unwrap();
-        fs::write(&taken, b"taken").unwrap();
-        let renamed = rename_exclusively(&new, &taken);
+        std::fs::write(&new, b"new").unwrap();
+        std::fs::write(&taken, b"taken").unwrap();
+        let renamed = system::rename_exclusively(&new, &taken);
         assert_eq!(kind(renamed), ErrorKind::AlreadyExists);
-        assert_eq!(fs::read(&taken).unwrap(), b"taken");
-        rename_exclusively(&new, &free).unwrap();
-        assert_eq!(fs::read(&free).unwrap(), b"new");
+        assert_eq!(std::fs::read(&taken).unwrap(), b"taken");
+        system::rename_exclusively(&new, &free).unwrap();
+        assert_eq!(std::fs::read(&free).unwrap(), b"new");
         // Linux gives the same answer for a file system without such a rename.
-        let into_itself = rename_exclusively(dir.path(), &dir.path().join("d"));
+        let into_itself = system::rename_exclusively(dir.path(), &dir.path().join("d"));
         assert_eq!(kind(into_itself), ErrorKind::Unsupported);
     }
 
@@ -488,25 +536,24 @@ mod tests {
     fn links_and_pipes_are_not_opened() {
         let dir = TempDir::new();
         let [file, link, pipe] = ["file", "link", "pipe"].map(|name| dir.path().join(name));
-        fs::write(&file, b"1").unwrap();
+        std::fs::write(&file, b"1").unwrap();
         std::os::unix::fs::symlink(&file, &link).unwrap();
         let made = std::process::Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
-        let mut options = OpenOptions::new();
-        for options in [options.clone().read(true), options.write(true)] {
-            open_file(&link, options).unwrap_err();
-            open_file(&pipe, options).unwrap_err();
-            let opened = open_file(&file, options).unwrap();
+        for for_writing in [false, true] {
+            open_file(&link, for_writing).unwrap_err();
+            open_file(&pipe, for_writing).unwrap_err();
+            let opened = open_file(&file, for_writing).unwrap();
             let flags = rustix::fs::fcntl_getfl(opened).unwrap();
             assert!(!flags.contains(rustix::fs::OFlags::NONBLOCK));
         }
-        let read = open_file(&pipe, OpenOptions::new().read(true));
+        let read = open_file(&pipe, false);
         assert_eq!(kind(read), ErrorKind::InvalidInput);
         // The same for a folder that is flushed.
         let folder = dir.path().join("folder");
         std::os::unix::fs::symlink(dir.path(), &folder).unwrap();
-        open_folder(&folder, false).unwrap_err();
-        open_folder(&folder, true).unwrap();
+        system::open_folder(&folder, false).unwrap_err();
+        system::open_folder(&folder, true).unwrap();
     }
 
     /// A program that is just being started has a copy of every open file, and with
