@@ -331,3 +331,48 @@ fn names_depend_on_nothing() {
     let (code, errors) = probe.run();
     assert_eq!(code, Some(0), "{errors}");
 }
+
+/// A dependency counts on the platforms of the program alone.
+#[test]
+fn only_listed_platforms_count() {
+    let mut probe = Probe::new("other-platforms");
+    probe.package("outside/tokio", "tokio", "");
+    let other = "[target.'cfg(target_os = \"emscripten\")'.dependencies]\n\
+                 tokio = { path = \"../tokio\" }\n";
+    probe.package("outside/helper", "helper", other);
+    let helper = r#"helper = { path = "../../../outside/helper" }"#;
+    probe.member("vault", &format!("[dependencies]\n{helper}\n"));
+    let (code, errors) = probe.run();
+    assert_eq!(code, Some(0), "{errors}");
+
+    // Each platform has a network crate of its own, so that each shows.
+    let listed = [
+        ("curl", "macos", "aarch64"),
+        ("h2", "macos", "x86_64"),
+        ("hyper", "ios", "aarch64"),
+        ("mio", "android", "aarch64"),
+        ("quinn", "android", "arm"),
+        ("reqwest", "windows", "x86_64"),
+        ("rustls", "windows", "aarch64"),
+        ("smol", "linux", "x86_64"),
+        ("tokio", "linux", "aarch64"),
+    ];
+    let mut probe = Probe::new("listed-platforms");
+    let mut manifest = String::new();
+    for (name, system, processor) in listed {
+        probe.package(&format!("outside/{name}"), name, "");
+        let platform = format!("all(target_os = \"{system}\", target_arch = \"{processor}\")");
+        manifest += &format!(
+            "[target.'cfg({platform})'.dependencies]\n\
+             {name} = {{ path = \"../../../outside/{name}\" }}\n"
+        );
+    }
+    probe.member("vault", &manifest);
+    let (code, errors) = probe.run();
+    assert_eq!(code, Some(1), "{errors}");
+    for (name, system, processor) in listed {
+        let expected = format!("capsella-vault -> {name}:");
+        let found = errors.contains(&expected);
+        assert!(found, "{system} on {processor}: {errors}");
+    }
+}
