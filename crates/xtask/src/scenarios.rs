@@ -3,6 +3,7 @@
 //! A mark is a comment line of its own, `// scenario: <name>`, above a test.
 //! The sources are scanned as text, not parsed as Rust.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,11 +22,12 @@ fn headings(document: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
-/// The names of the marks in a source file.
-fn marks(source: &str) -> impl Iterator<Item = &str> {
-    source.lines().filter_map(|line| {
+/// The names of the marks in a source file, with their lines.
+fn marks(source: &str) -> impl Iterator<Item = (usize, &str)> {
+    source.lines().enumerate().filter_map(|(index, line)| {
         let comment = line.trim_start().strip_prefix("//")?;
-        Some(comment.trim_start().strip_prefix("scenario:")?.trim())
+        let name = comment.trim_start().strip_prefix("scenario:")?;
+        Some((index + 1, name.trim()))
     })
 }
 
@@ -55,16 +57,29 @@ fn sources(folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
 /// Returns every disagreement; an error means something could not be read.
 fn check(root: &Path) -> Result<Vec<String>, String> {
     let document = read(&root.join(DOCUMENT))?;
+    let scenarios: Vec<_> = headings(&document).collect();
     let mut files = Vec::new();
     sources(&root.join("crates"), &mut files)?;
-    let mut tested = Vec::new();
+    files.sort();
+    let mut tested = BTreeSet::new();
+    let mut problems = Vec::new();
     for path in &files {
-        tested.extend(marks(&read(path)?).map(str::to_string));
+        let shown = path.strip_prefix(root).unwrap_or(path).display();
+        for (line, mark) in marks(&read(path)?) {
+            if !scenarios.iter().any(|(_, name)| *name == mark) {
+                problems.push(format!(
+                    "{shown}:{line}: no scenario `{mark}` in {DOCUMENT}"
+                ));
+            }
+            tested.insert(mark.to_string());
+        }
     }
-    Ok(headings(&document)
-        .filter(|(_, name)| !tested.iter().any(|mark| mark == name))
-        .map(|(line, name)| format!("{DOCUMENT}:{line}: scenario `{name}` has no test"))
-        .collect())
+    for (line, name) in scenarios {
+        if !tested.contains(name) {
+            problems.push(format!("{DOCUMENT}:{line}: scenario `{name}` has no test"));
+        }
+    }
+    Ok(problems)
 }
 
 /// Runs the command on this repository, or on the tree given as the argument.
