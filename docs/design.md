@@ -1313,3 +1313,94 @@ For a loss there is one button, "I lost a device", and two screens. On the first
 the owner ticks everything that is gone: a device, a YubiKey, the sheet. On the
 second they enter the password and answer whether it could have been seen; if
 yes, they set a new one at once.
+
+### So that this works
+
+1. The first start takes three screens: password, storage, recovery sheet or
+   YubiKey. A ready password of six words can be taken. The storage can be put
+   off: "only here for now". The third screen can be skipped. The rest waits in
+   the "What else to set up" list and does not pop up by itself, and the app
+   will offer biometrics at the first lock.
+2. The app itself checks the sheet: it reads the saved file, downloads the vault
+   from the storage and makes sure that it opens. Once in 6 months it asks to
+   find the sheet and the spare YubiKey and check them. A full trial recovery is
+   available by a button.
+3. So that the password is not forgotten, the app sometimes asks for it instead
+   of biometrics or a YubiKey: a day after a change, after a week, after two,
+   then once a month. A mistake returns to the start. The request can be put
+   off: a forgotten password must not lock a working device. After a reboot the
+   password is not needed. Only the "Strict" lock set requires it.
+4. On request it exports a full encrypted copy of the vault as one file to keep
+   without a cloud. The copy is ready only when it has all the attachments.
+   After an access change an old copy opens only with the previous methods. The
+   app writes this next to the date of the copy.
+5. The app asks a question only if it cannot go on without an answer. If there
+   is something for the owner to do, it shows one line, the most important one.
+   The rest it silently writes into the vault check.
+
+### Forgotten password
+
+On a device that still opens with biometrics or a YubiKey there is a "Forgot
+password" button. The owner confirms once more that it is them and sets a new
+password. If both a YubiKey and the sheet are at hand, they open the owner key,
+and the password is changed in the usual way. If not, the owner key cannot be
+opened, so a new vault is created inside. For the owner it looks like a password
+change, but there is a difference: the previous YubiKey and sheet will not open
+the new vault. The app says so before the start: "After the password change the
+sheet of 3 May and YubiKey Blue will stop opening the vault. They will have to
+be added again".
+
+1. The new vault gets a new password and new keys. The YubiKey and the sheet, if
+   there were any, are added again. Until this is done, the app shows a line
+   about it. The old sheet is destroyed.
+2. Before the transfer the device downloads everything new from the storage. If
+   storage is connected, the transfer does not start without a connection to it.
+   Entries, history, trash, attachments, settings and the device list pass into
+   the new vault: their public keys are already known. The owner sees the list
+   and ticks, as at a password change. Entries with confirmation pass after one
+   confirmation. If there is nothing to confirm with, they are listed in a
+   report.
+3. A record of the move, signed by this device, goes into the log of the
+   previous vault. The others show: "The password was changed on phone X" and
+   switch to the new vault only when the owner enters the new password on them.
+   They bring with them their edits made before that. The edits that stayed in
+   the previous vault are picked up by any device of the new one: the keys for
+   reading them pass into it. Only the edits of the devices that the owner
+   ticked are applied by themselves. About the edits of the others the app asks,
+   as about the records of a removed device. If the previous password opened the
+   new vault, the device writes "The password was not changed" and waits for an
+   answer: the owner set a different one. A device that opened only with the
+   forgotten password is connected anew. Its edits are kept too. Without the new
+   password the other devices do not switch: this way a thief with one unlocked
+   device of yours will not lead them away.
+4. The previous vault stays until the owner deletes it. Before the deletion the
+   app lists the devices that have not switched yet and the entries that were
+   not transferred.
+5. The vault is transferred the same way if the format has changed before the
+   freeze. The whole procedure is first checked by a protocol model.
+
+## Platforms and autofill
+
+The Rust core is one for all. Swift, Kotlin and TypeScript remain only where the
+system or the browser does not accept Rust.
+
+| Platform | Interface | Autofill | Limitations |
+| --- | --- | --- | --- |
+| macOS 14+ | Slint | Browser extension; an AutoFill module in Swift for Safari and apps | Apple signing and notarization are needed; a new password from Safari is saved by hand: there is no system request for third-party programs |
+| Linux | Slint | Browser extension; copying and input emulation | There is no system interface for password managers |
+| Windows 11 | Slint | Browser extension; later a passkey plugin; input emulation | The plugin accepts only passkeys |
+| Android 11+ | Jetpack Compose | Autofill for forms in apps and on sites: [Chrome fills them through it](https://android-developers.googleblog.com/2024/10/chrome-3p-autofill-services.html). On Android 14+ also Credential Manager for passkeys and the apps that call it | A shim in Kotlin; the system does not report the port and path of a page; in Chrome third-party autofill has to be turned on in its settings, the app leads there |
+| iOS 17+ | SwiftUI | Credential Provider | About 120 MB of memory is available to the module, NFC is not available in it. The system can offer to save a password [since iOS 26.2](https://developer.apple.com/documentation/authenticationservices/assavepasswordrequest). A YubiKey in the app works over NFC, and over a cable it depends on the key firmware and the iOS version |
+
+**The suggestions above the iPhone keyboard** are on. They can be turned off.
+For them the app gives the system [site addresses and user names, but not
+passwords](https://support.apple.com/guide/security/sec6319ac7b9/web), and this
+list is stored on the phone. Without suggestions every login requires extra
+taps. The app explains this with a line under the switch, and on turning off
+erases the list. Which entry to show is decided by the system itself, and it
+compares [only the common domain of the
+site](https://bitwarden.com/help/uri-match-detection/), and it does not tell the
+app the page address when a suggestion is chosen. So the rule "host name" works
+there as "site with subdomains". Entries with the rules "starts with", "exact
+address", "regular expression" and "never" do not get into the suggestions. They
+are chosen in the window of the app. AutoFill on macOS needs such a list too.
