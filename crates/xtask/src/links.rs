@@ -1,4 +1,13 @@
 //! Every relative link in the Markdown files of the repository leads somewhere.
+//!
+//! Known limits:
+//! - a new file counts only after `git add`;
+//! - an anchor on a file that is not Markdown, such as `main.rs#L1`, is not
+//!   checked;
+//! - HTML links (`href`, `src`) and whatever is inside a comment are not
+//!   checked, and HTML anchors (`<a name>`, `id`) are not found;
+//! - emoji names such as `:smile:` and characters such as `²` in a heading may
+//!   give an anchor that differs from GitHub's.
 
 use std::ffi::OsString;
 use std::fs;
