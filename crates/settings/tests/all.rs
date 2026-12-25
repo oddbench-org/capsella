@@ -330,3 +330,89 @@ fn combined_settings_fit() {
     assert!(matches!(new[1], ("tags", Values::Texts { .. })));
     assert_eq!(new.len(), 2);
 }
+
+/// A part of a setting that has parts, or has them as one alternative.
+fn part(id: &str, name: &str) -> Values {
+    let parts_of = |values: &Values| match values {
+        Values::Parts(parts) => Some(*parts),
+        _ => None,
+    };
+    let values = setting(id).values;
+    let parts = match values {
+        Values::Either(any) => any.iter().find_map(parts_of),
+        _ => parts_of(&values),
+    };
+    let parts = parts.unwrap_or_else(|| panic!("{id} has no parts"));
+    let found = parts.iter().find(|(part, _)| *part == name);
+    found.unwrap_or_else(|| panic!("{id} has no `{name}`")).1
+}
+
+#[test]
+fn recommended_is_allowed() {
+    for setting in all() {
+        let (id, values) = (setting.id, setting.values);
+        assert!(values.allows(&setting.recommended), "{id}");
+        if let Some((_, recommended)) = &setting.recommended_on {
+            assert!(values.allows(recommended), "{id}");
+        }
+        assert!(!values.allows(&choice("no-such-choice")), "{id}");
+    }
+
+    // The check says no to what the design does not offer.
+    let allows = |id, value| setting(id).values.allows(&value);
+    let never = || Value::Time(None);
+
+    assert!(allows("lock", choice("strict")));
+    assert!(!allows("lock", choice("custom")));
+    assert!(!part("lock", "idle").allows(&secs(9)));
+    assert!(part("lock", "idle").allows(&secs(10)));
+    assert!(part("lock", "idle").allows(&never()));
+
+    assert!(allows("confirm-duration", secs(60 * 60)));
+    assert!(!allows("confirm-duration", secs(60 * 60 + 1)));
+    assert!(allows("confirm-duration", choice("vault-lock")));
+    assert!(!allows("confirm-duration", never()));
+
+    let clipboard = part("clipboard", "after");
+    assert!(!clipboard.allows(&secs(4)));
+    assert!(clipboard.allows(&secs(5)));
+    assert!(clipboard.allows(&never()));
+    assert!(!clipboard.allows(&number(5)));
+
+    assert!(allows("handout-limit", choice("off")));
+    assert!(!part("handout-limit", "short-entries").allows(&Value::Number(None)));
+
+    assert!(!allows("trash", secs(DAY - 1)));
+    assert!(allows("trash", never()));
+    assert!(allows("password-history", number(0)));
+    assert!(allows("password-history", Value::Number(None)));
+
+    assert!(!allows("silent-device", secs(29 * DAY)));
+    assert!(allows("silent-device", choice("always")));
+    assert!(!allows("silent-device", never()));
+
+    assert!(allows("unlock-cost", choice("auto")));
+    let cost = part("unlock-cost", "memory-mib");
+    assert!(!cost.allows(&number(63)));
+    assert!(cost.allows(&number(256)));
+    assert!(!cost.allows(&number(257)));
+    assert!(!part("unlock-cost", "passes").allows(&number(2)));
+    assert!(!part("unlock-cost", "lanes").allows(&number(3)));
+    // The design still says what the least and the most above come from.
+    let text = design().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains("Argon2id: 64 MiB, 3 passes, 4 lanes; this is the minimum"));
+    assert!(text.contains("The format also sets an upper bound, 256 MiB of memory"));
+
+    // Fewer would make snapshots without end out of confirmations alone.
+    assert!(!part("batching", "records").allows(&number(63)));
+    assert!(!part("batching", "bytes").allows(&number(512 * 1024 - 1)));
+    assert!(!part("input-emulation", "delay").allows(&never()));
+
+    assert!(!part("confirm-new", "types").allows(&set(&["file"])));
+    let Values::Texts { most } = part("confirm-new", "tags") else {
+        panic!("tags are not texts");
+    };
+    let tags = |count| Value::Texts(vec!["tag".to_string(); count]);
+    assert!(part("confirm-new", "tags").allows(&tags(most)));
+    assert!(!part("confirm-new", "tags").allows(&tags(most + 1)));
+}
