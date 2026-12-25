@@ -6,3 +6,4 @@ pub mod licenses;
 pub mod links;
 pub mod rules;
 pub mod scenarios;
+pub mod upstream;
