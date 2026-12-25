@@ -1,7 +1,7 @@
 //! Which crate of the workspace may depend on which.
 //!
 //! The rules read `cargo metadata` of the whole workspace, with all features
-//! and for every platform, and go by the names and folders of the crates.
+//! and for the `PLATFORMS`, and go by the names and folders of the crates.
 //! They follow normal and build dependencies, direct and indirect, and leave
 //! dev-dependencies out. A rule for a crate that is not there yet holds.
 //!
@@ -10,6 +10,7 @@
 //! another crate.
 //!
 //! What the command cannot see:
+//! - a dependency for a platform or processor that `PLATFORMS` does not list;
 //! - a network crate that `NETWORK` does not name;
 //! - network use through `std`, system calls, foreign libraries or a program
 //!   that is run;
@@ -40,6 +41,20 @@ const NETWORK: &str = "actix-web async-io async-net async-std attohttpc axum cur
     h2 h3 hickory-resolver hyper isahc lettre minreq mio native-tls object_store opendal \
     quinn reqwest russh rustls smol socket2 ssh2 suppaftp surf tokio tonic \
     trust-dns-resolver tungstenite ureq warp";
+
+/// The systems that the program is for, on each processor they are likely to
+/// run on. A dependency for anything else does not count.
+const PLATFORMS: [&str; 9] = [
+    "aarch64-apple-darwin",
+    "aarch64-apple-ios",
+    "aarch64-linux-android",
+    "aarch64-pc-windows-msvc",
+    "aarch64-unknown-linux-gnu",
+    "armv7-linux-androideabi",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+];
 
 /// A member that `applies` to must not depend on a crate that it `forbids`.
 struct Rule {
@@ -105,8 +120,10 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
 
 fn metadata(root: &Path) -> Result<Value, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    let filters = PLATFORMS.map(|platform| ["--filter-platform", platform]);
     let output = Command::new(&cargo)
         .args(["metadata", "--format-version", "1", "--locked"])
+        .args(filters.as_flattened())
         .args(["--all-features", "--manifest-path"])
         .arg(root.join("Cargo.toml"))
         .output()
