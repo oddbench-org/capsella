@@ -1,17 +1,111 @@
 //! What the disk for tests keeps, what it loses, and how it fails.
 
+mod check;
+#[cfg(unix)]
+mod common;
+
 use std::{
     collections::BTreeSet,
     io::{self, ErrorKind},
+    sync::Arc,
 };
 
 use capsella_disk::{
     Disk,
     testing::{Fault, TestDisk},
 };
+use check::{check, kind};
 
-fn kind<T: std::fmt::Debug>(result: io::Result<T>) -> ErrorKind {
-    result.unwrap_err().kind()
+#[test]
+fn both_disks_behave_alike() {
+    check(&TestDisk::new(), false);
+    check(&TestDisk::ignoring_case(), false);
+    check(&TestDisk::like_windows(), true);
+    check(&Arc::new(TestDisk::new()), false);
+}
+
+/// Does the operation with this number and gives the answer as text.
+#[cfg(unix)]
+fn answer(
+    disk: &dyn Disk,
+    number: usize,
+    [path, to]: [&str; 2],
+    at: u64,
+    len: usize,
+) -> Result<String, ErrorKind> {
+    fn text<T: std::fmt::Debug>(result: io::Result<T>) -> Result<String, ErrorKind> {
+        let text = result.map(|found| format!("{found:?}"));
+        text.map_err(|error| error.kind())
+    }
+    let bytes = &b"abcdef"[..len];
+    match number {
+        0 => text(disk.rename(path, to)),
+        1 => text(disk.rename_new(path, to)),
+        2 => text(disk.remove_file(path)),
+        3 => text(disk.read(path, at)),
+        4 => text(disk.read_at(path, at, len)),
+        5 => text(disk.len(path)),
+        6 => text(disk.list(path).map(|mut names| {
+            names.sort_by(|a, b| a.0.cmp(&b.0));
+            names
+        })),
+        7 => text(disk.create_dir(path)),
+        8 => text(disk.create(path, bytes)),
+        9 => text(disk.write_at(path, at, bytes)),
+        10 => text(disk.set_len(path, at)),
+        11 => text(disk.sync(path)),
+        12 => text(disk.sync_dir(path)),
+        _ => text(disk.lock(path).map(drop)),
+    }
+}
+
+/// Also where no caller should get to, as in a path that goes through a file.
+#[cfg(unix)]
+#[test]
+fn both_disks_answer_alike_to_anything() {
+    const PATHS: [&str; 10] = [
+        "", "a", "b", "a/a", "a/b", "b/a", "a/a/a", "a/a/b", "a/", "a/../b",
+    ];
+    for seed in 1..=200_u64 {
+        let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut below = |limit: usize| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random >> 16) as usize % limit
+        };
+        let dir = common::TempDir::new();
+        let (real, test) = (capsella_disk::RealDisk::new(dir.path()), TestDisk::new());
+        let mut before = Vec::new();
+        for _ in 0..60 {
+            let (number, at, len) = (below(14), below(9) as u64, below(7));
+            let paths = [PATHS[below(PATHS.len())], PATHS[below(PATHS.len())]];
+            let [path, to] = paths;
+            let is_dir = |path| real.list(path).is_ok();
+            let is_wrong = |path| real.sync_dir(path).is_err() && real.sync(path).is_err();
+            let is_inside = |a: &str, b: &str| b.is_empty() || a.starts_with(&format!("{b}/"));
+            // Each system has an answer of its own to these, or another reason.
+            let (is_skipped, is_vague) = match number {
+                // In memory no folder takes the place of an empty one.
+                0 | 1 => (
+                    path.is_empty() || path == to || (is_dir(path) && is_dir(to)),
+                    is_inside(to, path)
+                        || (number == 0 && is_inside(path, to))
+                        || (is_wrong(path) && is_wrong(to)),
+                ),
+                2 => (false, is_dir(path)),
+                _ => (false, false),
+            };
+            if is_skipped {
+                continue;
+            }
+            let [real, test] =
+                [&real as &dyn Disk, &test].map(|disk| answer(disk, number, paths, at, len));
+            before.push(format!("{number} {paths:?} {at} {len}: {real:?}"));
+            let is_alike = real == test || (is_vague && real.is_err() && test.is_err());
+            assert!(is_alike, "{seed}: {before:#?}, but in memory {test:?}");
+        }
+    }
 }
 
 /// Every operation that a fault can hit. Each would work on [`with_files`].
@@ -125,6 +219,111 @@ fn denied_operation_does_nothing() {
         change(&disk).unwrap_err();
         assert_eq!(disk.files(), files, "{name}");
         assert_eq!(disk.failed_flushes(), flushes, "{name}");
+    }
+}
+
+/// `deny` takes away the rights to a path, as `chmod 0` does.
+fn check_denied(disk: &dyn Disk, deny: impl Fn(&str)) {
+    let denied = |name: &str, result: io::Result<()>| {
+        assert_eq!(kind(result), ErrorKind::PermissionDenied, "{name}");
+    };
+    for folder in ["d", "d/sub", "d/empty"] {
+        disk.create_dir(folder).unwrap();
+    }
+    for file in ["f", "d/f", "d/sub/f"] {
+        disk.create(file, b"1234").unwrap();
+    }
+
+    deny("d/f");
+    denied("read", disk.read("d/f", 9).map(drop));
+    denied("read_at", disk.read_at("d/f", 0, 1).map(drop));
+    denied("len", disk.len("d/f").map(drop));
+    denied("write_at", disk.write_at("d/f", 0, b"5"));
+    denied("set_len", disk.set_len("d/f", 1));
+    denied("sync", disk.sync("d/f"));
+    denied("lock", disk.lock("d/f").map(drop));
+    assert_eq!(kind(disk.create("d/f", b"")), ErrorKind::AlreadyExists);
+    // Its name belongs to the folder.
+    assert_eq!(disk.list("d").unwrap().len(), 3);
+    disk.rename("d/f", "d/g").unwrap();
+    denied("read", disk.read("d/g", 9).map(drop));
+    disk.remove_file("d/g").unwrap();
+
+    deny("d/empty");
+    denied("list", disk.list("d/empty").map(drop));
+    deny("d");
+    denied("list", disk.list("d").map(drop));
+    denied("sync_dir", disk.sync_dir("d"));
+    // Nor does anybody learn what is there and what is not.
+    for path in ["d/sub/f", "d/missing"] {
+        denied("read", disk.read(path, 9).map(drop));
+        denied("read_at", disk.read_at(path, 0, 1).map(drop));
+        denied("len", disk.len(path).map(drop));
+        denied("list", disk.list(path).map(drop));
+        denied("create_dir", disk.create_dir(path));
+        denied("create", disk.create(path, b""));
+        denied("write_at", disk.write_at(path, 0, b"5"));
+        denied("set_len", disk.set_len(path, 1));
+        denied("rename", disk.rename(path, "new"));
+        denied("rename to", disk.rename("f", path));
+        denied("rename_new", disk.rename_new(path, "new"));
+        denied("rename_new to", disk.rename_new("f", path));
+        denied("remove_file", disk.remove_file(path));
+        denied("sync", disk.sync(path));
+        denied("sync_dir", disk.sync_dir(path));
+        denied("lock", disk.lock(path).map(drop));
+    }
+    // It is still a folder, so no file takes its place.
+    disk.rename("f", "d").unwrap_err();
+    assert_eq!(kind(disk.rename_new("f", "d")), ErrorKind::AlreadyExists);
+    disk.remove_file("d").unwrap_err();
+    assert_eq!(disk.read("f", 9).unwrap(), b"1234");
+    assert_eq!(disk.list("").unwrap().len(), 2);
+
+    deny("");
+    denied("list", disk.list("").map(drop));
+    denied("sync_dir", disk.sync_dir(""));
+    denied("read", disk.read("f", 9).map(drop));
+    denied("create", disk.create("new", b""));
+}
+
+#[test]
+fn denied_folder_is_not_empty() {
+    let disk = TestDisk::new();
+    check_denied(&disk, |path| disk.deny(path));
+    // Whoever looks at the drive sees it all.
+    let expected = files(&[("d/sub/f", "1234"), ("f", "1234")]);
+    assert_eq!(disk.files(), expected);
+    // It stays so after a new start.
+    let disk = with_files();
+    disk.settle();
+    disk.deny("d");
+    disk.resume();
+    disk.restart(1);
+    assert_eq!(kind(disk.list("d")), ErrorKind::PermissionDenied);
+    assert_eq!(disk.list("").unwrap().len(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn lost_rights_look_the_same_on_the_real_disk() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = common::TempDir::new();
+    let set = |path: &str, mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(dir.path().join(path), mode).unwrap();
+    };
+    fs::write(dir.path().join("probe"), b"").unwrap();
+    set("probe", 0);
+    let may_all = fs::read(dir.path().join("probe")).is_ok();
+    fs::remove_file(dir.path().join("probe")).unwrap();
+    // No mode keeps the administrator out.
+    if !may_all {
+        let disk = capsella_disk::RealDisk::new(dir.path());
+        check_denied(&disk, |path| set(path, 0));
+        for path in ["", "d", "d/empty"] {
+            set(path, 0o700);
+        }
     }
 }
 
@@ -296,6 +495,341 @@ fn power_loss_leaves_no_name_twice() {
         disk.sync_dir("").unwrap();
     });
     assert_eq!(left, [files(&[("f", "1234")])].into());
+}
+
+/// Not every file system of Windows lets it take the place of an empty one.
+#[test]
+fn folder_replaces_nothing() {
+    let disk = with_files();
+    disk.create_dir("e").unwrap();
+    assert_eq!(kind(disk.rename("d", "e")), ErrorKind::IsADirectory);
+    assert_eq!(kind(disk.rename("d", "f")), ErrorKind::NotADirectory);
+    assert_eq!(disk.list("").unwrap().len(), 4);
+}
+
+#[test]
+fn where_case_is_ignored_any_case_names_the_file() {
+    let acts: [(Unsynced, &[&str]); 5] = [
+        (|disk| disk.remove_file("F").unwrap(), &["g"]),
+        (|disk| disk.rename("F", "h").unwrap(), &["g", "h"]),
+        (|disk| disk.rename("F", "D/h").unwrap(), &["d/h", "g"]),
+        (|disk| disk.rename_new("F", "h").unwrap(), &["g", "h"]),
+        (|disk| disk.rename_new("F", "D/h").unwrap(), &["d/h", "g"]),
+    ];
+    for (act, expected) in acts {
+        let disk = fill(TestDisk::ignoring_case());
+        act(&disk);
+        let left = disk.files().into_iter().map(|(path, _)| path);
+        assert_eq!(left.collect::<Vec<_>>(), expected);
+    }
+    // On the usual disk that is another file.
+    let disk = with_files();
+    disk.create("F", b"").unwrap();
+    assert_eq!(disk.read("f", 9).unwrap(), b"1234");
+}
+
+/// Whoever needs an order has to make it.
+#[test]
+fn names_come_in_no_useful_order() {
+    let disk = TestDisk::new();
+    for name in ["a", "b", "c"] {
+        disk.create(name, b"").unwrap();
+    }
+    let names = disk.list("").unwrap().into_iter().map(|(name, _)| name);
+    assert!(!names.is_sorted());
+}
+
+/// The lock is on the file, whatever its name, and needs the right to write it.
+#[test]
+fn lock_is_on_the_file() {
+    let disk = TestDisk::ignoring_case();
+    let held = disk.lock("l").unwrap();
+    assert_eq!(kind(disk.lock("L")), ErrorKind::WouldBlock);
+    disk.rename("l", "m").unwrap();
+    assert_eq!(kind(disk.lock("m")), ErrorKind::WouldBlock);
+    drop(held);
+    for fault in [Fault::Once, Fault::Denied, Fault::ReadOnly] {
+        disk.fail_after(0, fault);
+        disk.lock("m").unwrap_err();
+        disk.resume();
+    }
+    // The full disk has room for a file that is there.
+    disk.fail_after(0, Fault::NoSpace);
+    disk.create("n", b"").unwrap_err();
+    let held = disk.lock("m").unwrap();
+    // The end of the program frees it, even if a test still has the value.
+    disk.settle();
+    disk.restart(1);
+    let again = disk.lock("m").unwrap();
+    drop(held);
+    assert_eq!(kind(disk.lock("m")), ErrorKind::WouldBlock);
+    drop(again);
+    disk.lock("m").unwrap();
+}
+
+/// Between the look at the name and the rename.
+#[test]
+fn file_that_comes_at_the_last_moment() {
+    for (new, is_replaced) in [
+        (TestDisk::new as fn() -> TestDisk, false),
+        (TestDisk::like_windows, true),
+    ] {
+        let disk = fill(new());
+        disk.arrives_late("new", b"late");
+        // Only under that name.
+        disk.rename_new("f", "h").unwrap();
+        let renamed = disk.rename_new("h", "new").map_err(|error| error.kind());
+        if is_replaced {
+            assert_eq!(renamed, Ok(()));
+            let left = files(&[("g", "1234"), ("new", "1234")]);
+            assert_eq!(disk.files(), left);
+        } else {
+            assert_eq!(renamed, Err(ErrorKind::AlreadyExists));
+            let left = files(&[("g", "1234"), ("h", "1234"), ("new", "late")]);
+            assert_eq!(disk.files(), left);
+        }
+        // What was there before that is never replaced.
+        let taken = disk.rename_new("new", "g");
+        assert_eq!(kind(taken), ErrorKind::AlreadyExists);
+    }
+}
+
+/// Nothing else flushes a name there.
+#[test]
+fn names_on_windows_are_flushed_with_their_file() {
+    let left = |act: fn(&TestDisk)| outcomes_on(TestDisk::like_windows, act);
+    let (f, g) = (("f", "1234"), ("g", "1234"));
+    let make = |disk: &TestDisk| {
+        disk.create_dir("d/new").unwrap();
+        disk.create("d/new/f", b"1").unwrap();
+        disk.create("d/new/g", b"").unwrap();
+        disk.sync("d/new/f").unwrap();
+    };
+    // Not those beside it. On another system it is none at all.
+    let (new, beside) = (("d/new/f", "1"), ("d/new/g", ""));
+    let made = files(&[new, f, g]);
+    let expected = [made.clone(), files(&[new, beside, f, g])];
+    assert_eq!(left(make), expected.into());
+    assert!(outcomes(make).contains(&files(&[f, g])));
+
+    // The way to a file is all its folders, also those that were renamed since.
+    let expected = files(&[("d/other/f", "1"), f, g]);
+    let renamed = left(|disk| {
+        disk.create_dir("d/new").unwrap();
+        disk.create("d/new/f", b"1").unwrap();
+        disk.sync("d/new/f").unwrap();
+        disk.rename("d/new", "d/other").unwrap();
+    });
+    assert_eq!(renamed, [made, expected.clone()].into());
+    let flushed = left(|disk| {
+        disk.create_dir("d/new").unwrap();
+        disk.create("d/new/f", b"1").unwrap();
+        disk.sync("d/new/f").unwrap();
+        disk.rename("d/new", "d/other").unwrap();
+        disk.sync("d/other/f").unwrap();
+    });
+    assert_eq!(flushed, [expected].into());
+
+    // A removed one can come back, whatever is flushed.
+    let removed = left(|disk| {
+        disk.remove_file("g").unwrap();
+        disk.sync_dir("").unwrap();
+        disk.sync("f").unwrap();
+    });
+    assert_eq!(removed, [files(&[f, g]), files(&[f])].into());
+
+    // A rename flushes the content and the name.
+    for rename in [Disk::rename, Disk::rename_new] {
+        let renamed = outcomes_on(TestDisk::like_windows, |disk| {
+            disk.write_at("f", 0, b"abcd").unwrap();
+            rename(disk, "f", "h").unwrap();
+        });
+        assert_eq!(renamed, [files(&[g, ("h", "abcd")])].into());
+    }
+}
+
+/// It answers what a real one there does.
+#[test]
+fn flush_of_a_folder_on_windows_does_nothing() {
+    let disk = TestDisk::like_windows().beside();
+    disk.sync_dir("missing").unwrap();
+    disk.create("f", b"").unwrap();
+    assert_eq!(kind(disk.create("F", b"")), ErrorKind::AlreadyExists);
+    // But it is a step that can fail.
+    disk.fail_after(1, Fault::Once);
+    disk.sync_dir("").unwrap();
+    disk.sync_dir("").unwrap_err();
+    assert_eq!(disk.failed_flushes(), 0);
+}
+
+/// A power loss during a move can leave the file in both folders.
+#[test]
+fn file_in_two_folders_keeps_its_new_name_on_windows() {
+    let moved = |seed| {
+        let disk = fill(TestDisk::like_windows());
+        disk.settle();
+        disk.rename("f", "d/f").unwrap();
+        disk.restart(seed);
+        disk
+    };
+    let seed = (0..100).find(|seed| moved(*seed).files().len() == 3);
+    for later in 0..100 {
+        let disk = moved(seed.unwrap());
+        disk.rename("d/f", "d/h").unwrap();
+        disk.restart(later);
+        assert!(disk.len("d/h").is_ok());
+    }
+}
+
+/// The file cannot be opened for the flush after the rename.
+#[test]
+fn denied_file_is_renamed_with_an_error_on_windows() {
+    let disk = fill(TestDisk::like_windows());
+    disk.deny("f");
+    assert_eq!(kind(disk.rename("f", "h")), ErrorKind::PermissionDenied);
+    assert_eq!(disk.list("").unwrap().len(), 3);
+    assert!(disk.files().iter().any(|(path, _)| path == "h"));
+    assert_eq!(disk.failed_flushes(), 0);
+}
+
+/// The flush after the rename fails.
+#[test]
+fn failed_rename_on_windows_can_have_changed_the_name() {
+    for (new, fault, is_changed) in [
+        (TestDisk::new as fn() -> TestDisk, Fault::Once, false),
+        (TestDisk::like_windows, Fault::Once, true),
+        (TestDisk::like_windows, Fault::NoSpace, true),
+        (TestDisk::like_windows, Fault::ReadOnly, false),
+        (TestDisk::like_windows, Fault::Denied, false),
+    ] {
+        let disk = fill(new());
+        disk.settle();
+        disk.fail_after(0, fault);
+        disk.rename("f", "h").unwrap_err();
+        assert_eq!(disk.len("h").is_ok(), is_changed, "{fault:?}");
+        assert_eq!(disk.len("f").is_ok(), !is_changed, "{fault:?}");
+        assert_eq!(disk.failed_flushes(), usize::from(is_changed), "{fault:?}");
+    }
+    // Nothing flushes a folder.
+    for fault in [Fault::Once, Fault::NoSpace] {
+        let disk = fill(TestDisk::like_windows());
+        disk.fail_after(0, fault);
+        disk.rename("d", "e").unwrap_err();
+        assert!(disk.list("d").is_ok() && disk.list("e").is_err());
+        assert_eq!(disk.failed_flushes(), 0);
+    }
+    let left = outcomes_on(TestDisk::like_windows, |disk| {
+        disk.fail_after(0, Fault::Once);
+        disk.rename("f", "g").unwrap_err();
+        disk.sync("g").unwrap();
+    });
+    let changed = files(&[("g", "1234")]);
+    let same = files(&[("f", "1234"), ("g", "1234")]);
+    assert_eq!(left, [changed, same].into(), "in doubt for good");
+}
+
+/// How a test goes through every step of something: until the fault does not happen.
+#[test]
+fn every_step_can_be_broken() {
+    let mut seen = BTreeSet::new();
+    for step in 0.. {
+        let disk = with_files();
+        disk.settle();
+        disk.fail_after(step, Fault::PowerLoss);
+        let done = disk
+            .create("new", b"5678")
+            .and_then(|()| disk.sync("new"))
+            .and_then(|()| disk.rename("new", "f"))
+            .and_then(|()| disk.sync_dir(""));
+        let is_over = disk.resume();
+        assert_eq!(done.is_ok(), is_over, "{step}");
+        disk.restart(step as u64);
+        let left = disk.read("f", 9).unwrap();
+        assert!(left == b"5678" || (left == b"1234" && !is_over));
+        seen.insert(left);
+        if is_over {
+            assert_eq!(step, 4);
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 2);
+}
+
+/// Content is written in part, a length is set. Names change as a whole, and only a
+/// power loss leaves open whether they did.
+#[test]
+fn broken_operation_can_be_half_done() {
+    for (fault, is_named) in [
+        (Fault::Once, false),
+        (Fault::NoSpace, false),
+        (Fault::ReadOnly, false),
+        (Fault::PowerLoss, true),
+    ] {
+        let disk = with_files();
+        let broken = |change: Change| {
+            disk.fail_after(0, fault);
+            change(&disk).unwrap_err();
+            disk.resume();
+        };
+        broken(|disk| disk.write_at("f", 0, b"5678"));
+        broken(|disk| disk.set_len("g", 3));
+        broken(|disk| disk.create("new", b"1234"));
+        broken(|disk| disk.create_dir("e"));
+        broken(|disk| disk.rename("g", "h"));
+        let g = if is_named { "h" } else { "g" };
+        let left = files(&[("f", "5634"), (g, "123"), ("new", "12")]);
+        assert_eq!(disk.files(), left, "{fault:?}");
+        assert_eq!(disk.list("e").is_ok(), is_named, "{fault:?}");
+    }
+    let left = outcomes(|disk| {
+        disk.fail_after(0, Fault::PowerLoss);
+        disk.remove_file("g").unwrap_err();
+    });
+    let same = files(&[("f", "1234"), ("g", "1234")]);
+    assert_eq!(left, [same, files(&[("f", "1234")])].into());
+}
+
+#[test]
+fn wrong_offset_does_not_fill_the_memory() {
+    let disk = with_files();
+    for offset in [64 << 20, u64::MAX - 1] {
+        let written = disk.write_at("f", offset, b"5");
+        assert_eq!(kind(written), ErrorKind::FileTooLarge);
+        assert_eq!(kind(disk.set_len("f", offset + 1)), ErrorKind::FileTooLarge);
+    }
+    assert_eq!(disk.len("f").unwrap(), 4);
+}
+
+#[test]
+fn reading_can_fail_and_is_counted() {
+    let disk = with_files();
+    disk.fail_read_after(1);
+    assert_eq!(disk.len("f").unwrap(), 4);
+    assert_eq!(kind(disk.read("f", 9)), ErrorKind::Other);
+    // Writing does not count.
+    disk.fail_read_after(0);
+    disk.write_at("f", 0, b"5").unwrap();
+    assert!(disk.resume());
+    let before = disk.bytes_read();
+    assert_eq!(kind(disk.read("f", 3)), ErrorKind::FileTooLarge);
+    assert_eq!(disk.bytes_read(), before);
+    assert_eq!(disk.read("f", 4).unwrap(), b"5234");
+    assert_eq!(disk.read_at("f", 1, 2).unwrap(), b"23");
+    assert_eq!(disk.bytes_read(), before + 6);
+}
+
+#[test]
+fn power_loss_stops_the_whole_device() {
+    let disk = with_files();
+    let other = disk.beside();
+    disk.fail_after(0, Fault::PowerLoss);
+    disk.sync("f").unwrap_err();
+    other.create("f", b"").unwrap_err();
+    disk.list("").unwrap_err();
+    for disk in [&disk, &other] {
+        disk.restart(1);
+    }
+    other.create("f", b"").unwrap();
 }
 
 // From oddbench-org/clatra crates/storage/src/testing.rs#L1-L971 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.

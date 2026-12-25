@@ -1,5 +1,19 @@
 // From oddbench-org/clatra crates/storage/src/testing.rs#L1-L971 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.
-//! Disks for tests.
+//! A disk in memory for tests. It keeps what [`Disk`] promises, loses what it does
+//! not promise, and fails when it is told to.
+//!
+//! Where systems differ, it takes the harder case: names reach the drive in any
+//! order, a failed flush leaves names in doubt too, and `list` does not sort. Where
+//! neither is harder, there is a choice: [`TestDisk::ignoring_case`] and
+//! [`TestDisk::like_windows`].
+//!
+//! What it does not show:
+//! - rights of new files, links, and names that are not Unicode;
+//! - `WouldBlock` because of a lease, and a lock that a network drive gives twice;
+//! - a rename inside one folder that a power loss leaves half done, as on FAT32;
+//! - damage beside the bytes that were being written;
+//! - that the old content can be read again after a failed flush, without a restart;
+//! - a flush that hangs.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,8 +42,9 @@ pub enum Fault {
     /// the drive by itself. It goes for names too, as on a file system without a
     /// journal.
     Once,
-    /// This operation works, but just before it a flush of something else on
-    /// the device fails, and only [`Disk::failed_flushes`] tells.
+    /// This operation works, but just before it a flush fails somewhere else in
+    /// the program. It leaves the same doubt, and only [`Disk::failed_flushes`]
+    /// tells.
     Elsewhere,
     /// As [`Fault::Once`], but every later change fails too until
     /// [`TestDisk::resume`], as on a disk that may only be read. Reading works.
@@ -39,7 +54,7 @@ pub enum Fault {
     /// APFS.
     NoSpace,
     /// Only this operation fails, and nothing of it is done, as without the
-    /// right to it.
+    /// right to it. For a right that stays lost there is [`TestDisk::deny`].
     Denied,
 }
 
@@ -79,16 +94,18 @@ struct State {
     failed_flushes: Arc<AtomicUsize>,
     /// How many of these this disk has suffered from.
     seen_failures: usize,
-    /// Held as long as the [`Lock`] with the other end exists.
-    locks: BTreeMap<String, Weak<()>>,
+    /// By file. Held as long as the [`Lock`] with the other end exists.
+    locks: BTreeMap<usize, Weak<()>>,
     /// Names that differ only in the case of ASCII letters are the same, as
     /// on the usual disks of macOS and Windows. A name keeps the case it was
     /// given.
     ignores_case: bool,
+    /// See [`TestDisk::like_windows`].
+    is_windows: bool,
     /// Appears just before the next [`Disk::rename_new`] to this path.
     late: Option<(String, Vec<u8>)>,
-    /// See [`TestDisk::set_readable`].
-    unreadable: BTreeSet<String>,
+    /// See [`TestDisk::deny`].
+    denied: BTreeSet<usize>,
     /// See [`TestDisk::bytes_read`].
     bytes_read: usize,
 }
@@ -132,6 +149,8 @@ enum Change {
 impl Change {
     fn apply(&self, content: &mut Vec<u8>) {
         match self {
+            // Does not even make the file longer.
+            Change::Write(_, bytes) if bytes.is_empty() => {}
             Change::Write(offset, bytes) => {
                 let end = offset + bytes.len();
                 if content.len() < end {
@@ -170,17 +189,20 @@ impl TestDisk {
             seen_failures: 0,
             locks: BTreeMap::new(),
             ignores_case: false,
+            is_windows: false,
             late: None,
-            unreadable: BTreeSet::new(),
+            denied: BTreeSet::new(),
             bytes_read: 0,
         }))
     }
 
-    /// Another disk of the same device: a power loss stops both. A flush that
-    /// fails takes with it what was written to either of them.
+    /// Another disk of the same device and the same program: a power loss stops
+    /// both, so restart each. A flush that fails leaves in doubt what was written
+    /// to either of them.
     pub fn beside(&self) -> TestDisk {
         let (disk, ours) = (TestDisk::new(), self.state());
         let mut state = disk.state();
+        (state.ignores_case, state.is_windows) = (ours.ignores_case, ours.is_windows);
         state.is_off = Arc::clone(&ours.is_off);
         state.failed_flushes = Arc::clone(&ours.failed_flushes);
         drop(state);
@@ -188,20 +210,39 @@ impl TestDisk {
     }
 
     /// A sync client brings this file in the last moment before
-    /// [`Disk::rename_new`] gives something its name.
+    /// [`Disk::rename_new`] gives something its name. That is a step of its own
+    /// for [`TestDisk::fail_after`].
     pub fn arrives_late(&self, path: &str, content: &[u8]) {
         self.state().late = Some((path.into(), content.to_vec()));
     }
 
     /// A disk that takes names in another case for the same name. A rename
-    /// over another file keeps the name that one had.
+    /// over another file keeps the name that one had. [`Disk::rename_new`] cannot
+    /// change only the case, although it can on macOS.
     pub fn ignoring_case() -> TestDisk {
         let disk = TestDisk::new();
         disk.state().ignores_case = true;
         disk
     }
 
-    /// Lets `count` changing operations succeed and breaks the next one.
+    /// A disk with what the real one does on Windows only. It ignores case, and:
+    /// - `sync_dir` does nothing. A flush of a file stores the names on the way to
+    ///   it; a name that was only removed can always come back;
+    /// - a rename flushes the file, but not a folder. If that flush fails, the name
+    ///   has changed;
+    /// - `rename_new` replaces what comes at the last moment. So it is also on
+    ///   file systems without such a rename, as exFAT.
+    ///
+    /// What has to work everywhere is tested on this one and on a usual one.
+    pub fn like_windows() -> TestDisk {
+        let disk = TestDisk::ignoring_case();
+        disk.state().is_windows = true;
+        disk
+    }
+
+    /// Lets `count` changing operations pass and breaks the next one. Flushes and
+    /// locks count too, reading does not. Counting up until [`TestDisk::resume`]
+    /// finds the fault still waiting breaks every step once.
     pub fn fail_after(&self, count: usize, fault: Fault) {
         self.state().fault = Some((count, fault));
     }
@@ -211,15 +252,13 @@ impl TestDisk {
         self.state().read_fault = Some(count);
     }
 
-    /// Whether the content of this file can be read. Its name and its length
-    /// are there in any case, as for a file that a sync client has not
-    /// downloaded.
-    pub fn set_readable(&self, path: &str, is_readable: bool) {
-        let unreadable = &mut self.state().unreadable;
-        match is_readable {
-            true => unreadable.remove(path),
-            false => unreadable.insert(path.into()),
-        };
+    /// Takes away the rights to this file, or to this folder and everything in
+    /// it, for good. A new name does not bring them back: that and removing a
+    /// file only need the rights to the folder around it.
+    pub fn deny(&self, path: &str) {
+        let mut state = self.state();
+        let index = state.find(path).expect("only what is there has rights");
+        state.denied.insert(index);
     }
 
     /// How much content of files was given out so far.
@@ -227,7 +266,7 @@ impl TestDisk {
         self.state().bytes_read
     }
 
-    /// Flushes everything.
+    /// Makes sure of everything so far, also of what is in doubt.
     pub fn settle(&self) {
         for node in &mut self.state().nodes {
             node.fates().for_each(|fate| *fate = Fate::Flushed);
@@ -293,9 +332,6 @@ impl TestDisk {
         choose: impl FnOnce(&[u8]) -> io::Result<&[u8]>,
     ) -> io::Result<Vec<u8>> {
         let mut state = self.reading()?;
-        if state.unreadable.contains(path) {
-            return Err(io::Error::other("not downloaded"));
-        }
         let content = choose(state.content(state.find(path)?)?)?.to_vec();
         state.bytes_read += content.len();
         Ok(content)
@@ -327,7 +363,8 @@ impl TestDisk {
     }
 
     /// Changes names in one or two directories. If broken by a power loss, the
-    /// change may still have reached the disk; otherwise nothing happens.
+    /// change may still have reached the disk; otherwise nothing happens, except on
+    /// Windows, where a file is flushed after its rename.
     fn rename_nodes(
         &self,
         needs_room: bool,
@@ -335,9 +372,17 @@ impl TestDisk {
     ) -> io::Result<()> {
         let (mut state, fault) = self.changing(needs_room)?;
         let changes = plan(&state)?;
-        if fault.is_none() || state.is_off() {
+        let mut moved = changes.iter().flat_map(|(_, change)| change);
+        let moved = moved.find_map(|(_, node)| *node);
+        let flushed = moved.filter(|node| state.is_windows && !state.is_dir(*node));
+        let is_flush_broken = matches!(fault, Some(Fault::Once | Fault::NoSpace));
+        if fault.is_none() || state.is_off() || (flushed.is_some() && is_flush_broken) {
             for (dir, change) in changes {
                 state.change_names(dir, change);
+            }
+            if let Some(file) = flushed {
+                state.content(file)?;
+                state.flush(file, fault);
             }
         }
         broken(fault)
@@ -366,11 +411,7 @@ impl TestDisk {
     fn flush(&self, path: &str, find: fn(&State, &str) -> io::Result<usize>) -> io::Result<()> {
         let (mut state, fault) = self.changing(false)?;
         let index = find(&state, path)?;
-        if fault.is_none() {
-            state.nodes[index].decide(Fate::Flushed);
-        } else if !state.is_off() {
-            state.failed_flushes.fetch_add(1, Ordering::Relaxed);
-        }
+        state.flush(index, fault);
         broken(fault)
     }
 
@@ -378,13 +419,16 @@ impl TestDisk {
     /// it that looks at every file: its path and content.
     pub fn files(&self) -> Vec<(String, Vec<u8>)> {
         let state = self.state();
-        let (mut found, mut dirs) = (Vec::new(), vec![(String::new(), 0)]);
-        while let Some((path, index)) = dirs.pop() {
-            for (name, index) in state.names(index).into_iter().flatten() {
-                let path = format!("{path}{name}");
-                match &state.nodes[*index] {
-                    Node::File { live, .. } => found.push((path, live.clone())),
-                    Node::Dir { .. } => dirs.push((path + "/", *index)),
+        let (mut found, mut next) = (Vec::new(), vec![(String::new(), 0)]);
+        while let Some((path, index)) = next.pop() {
+            match &state.nodes[index] {
+                Node::File { live, .. } => found.push((path, live.clone())),
+                Node::Dir { live, .. } => {
+                    let start = if index == 0 { path } else { path + "/" };
+                    let inside = live
+                        .iter()
+                        .map(|(name, node)| (start.clone() + name, *node));
+                    next.extend(inside);
                 }
             }
         }
@@ -396,6 +440,42 @@ impl TestDisk {
 impl State {
     fn is_off(&self) -> bool {
         self.is_off.load(Ordering::Relaxed)
+    }
+
+    fn flush(&mut self, index: usize, fault: Option<Fault>) {
+        if fault.is_none() {
+            self.nodes[index].decide(Fate::Flushed);
+            if self.is_windows {
+                self.flush_names_of(index);
+            }
+        } else if !self.is_off() {
+            self.failed_flushes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Makes sure of the names on the way to this node. A power loss during a move
+    /// can have left it in two directories.
+    fn flush_names_of(&mut self, node: usize) {
+        for dir in 0..self.nodes.len() {
+            if !self.nodes[dir].holds(node) {
+                continue;
+            }
+            if let Node::Dir { changes, .. } = &mut self.nodes[dir] {
+                let is_name = |change: &Naming| change.iter().any(|(_, new)| *new == Some(node));
+                let new = changes.iter_mut().filter(|(change, _)| is_name(change));
+                let new = new.filter(|(_, fate)| *fate == Fate::Written);
+                new.for_each(|(_, fate)| *fate = Fate::Flushed);
+            }
+            self.flush_names_of(dir);
+        }
+    }
+
+    /// The answer where a directory stands in the way of a file.
+    fn taken_by_dir(&self) -> io::Error {
+        match self.is_windows {
+            true => ErrorKind::PermissionDenied.into(),
+            false => ErrorKind::IsADirectory.into(),
+        }
     }
 
     fn find(&self, path: &str) -> io::Result<usize> {
@@ -417,8 +497,14 @@ impl State {
         found.map_or_else(|| name.to_string(), String::clone)
     }
 
+    fn is_dir(&self, index: usize) -> bool {
+        matches!(self.nodes[index], Node::Dir { .. })
+    }
+
+    /// For whatever looks into a directory, also on the way to something else.
     fn names(&self, index: usize) -> io::Result<&Names> {
         match &self.nodes[index] {
+            _ if self.denied.contains(&index) => Err(ErrorKind::PermissionDenied.into()),
             Node::Dir { live, .. } => Ok(live),
             Node::File { .. } => Err(ErrorKind::NotADirectory.into()),
         }
@@ -434,8 +520,10 @@ impl State {
         self.names(index).map(|_| index)
     }
 
+    /// For whatever opens a file.
     fn content(&self, index: usize) -> io::Result<&Vec<u8>> {
         match &self.nodes[index] {
+            _ if self.denied.contains(&index) => Err(ErrorKind::PermissionDenied.into()),
             Node::File { live, .. } => Ok(live),
             Node::Dir { .. } => Err(ErrorKind::InvalidInput.into()),
         }
@@ -443,9 +531,41 @@ impl State {
 
     /// The directory a path lies in, and the last name.
     fn place(&self, path: &str) -> io::Result<(usize, String)> {
-        components(path)?;
+        if components(path)?.is_empty() {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
         Ok((self.directory(dir)?, name.to_string()))
+    }
+
+    /// What gets a new name, and what is there under that name already.
+    fn renamed(&self, from: &str, to: &str) -> io::Result<(usize, Option<usize>)> {
+        let there = match self.find(to) {
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            found => Some(found?),
+        };
+        let node = self.find(from)?;
+        // No directory goes into itself.
+        let mut around = to.match_indices('/').map(|(at, _)| self.find(&to[..at]));
+        if node == 0 || around.any(|dir| dir.is_ok_and(|dir| dir == node)) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        Ok((node, there))
+    }
+
+    /// The change that takes this node to another name, in the same directory or not.
+    fn moved(
+        &self,
+        node: usize,
+        from: &str,
+        (new_dir, new): (usize, String),
+    ) -> io::Result<Vec<(usize, Naming)>> {
+        let (old_dir, old) = self.place(from)?;
+        let (gone, put) = ((old, None), (new, Some(node)));
+        if old_dir == new_dir {
+            return Ok(vec![(new_dir, vec![gone, put])]);
+        }
+        Ok(vec![(new_dir, vec![put]), (old_dir, vec![gone])])
     }
 
     fn add(&mut self, path: &str, node: Node) -> io::Result<()> {
@@ -482,6 +602,10 @@ impl Node {
             held: Vec::new(),
             changes: Vec::new(),
         }
+    }
+
+    fn holds(&self, node: usize) -> bool {
+        matches!(self, Node::Dir { live, .. } if live.values().any(|inside| *inside == node))
     }
 
     fn change(&mut self, change: Change) {
@@ -552,17 +676,19 @@ impl Node {
 
 impl Disk for TestDisk {
     fn lock(&self, path: &str) -> io::Result<Lock> {
-        let is_there = self.state().find(path).is_ok();
-        if !is_there {
-            self.create(path, b"")?;
+        let is_new = self.state().find(path).is_err();
+        let (mut state, fault) = self.changing(is_new)?;
+        if is_new {
+            state.add(path, Node::file())?;
         }
-        let mut state = self.powered()?;
+        let file = state.file(path)?;
+        broken(fault)?;
         let is_held = |l: &Weak<()>| l.strong_count() > 0;
-        if state.locks.get(path).is_some_and(is_held) {
+        if state.locks.get(&file).is_some_and(is_held) {
             return Err(ErrorKind::WouldBlock.into());
         }
         let held = Arc::new(());
-        state.locks.insert(path.into(), Arc::downgrade(&held));
+        state.locks.insert(file, Arc::downgrade(&held));
         Ok(Lock::new(held))
     }
 
@@ -575,6 +701,9 @@ impl Disk for TestDisk {
 
     fn read_at(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
         self.content_of(path, |content| {
+            if len == 0 {
+                return Ok(&[]);
+            }
             let rest = usize::try_from(offset).ok().and_then(|o| content.get(o..));
             let found = rest.and_then(|r| r.get(..len));
             Ok(found.ok_or(ErrorKind::UnexpectedEof)?)
@@ -593,7 +722,9 @@ impl Disk for TestDisk {
             Node::File { .. } => NodeKind::File,
             Node::Dir { .. } => NodeKind::Directory,
         };
-        Ok(names.iter().map(|(n, i)| (n.clone(), kind(i))).collect())
+        // Sorted names would hide that a real disk does not sort them.
+        let names = names.iter().rev();
+        Ok(names.map(|(n, i)| (n.clone(), kind(i))).collect())
     }
 
     fn create_dir(&self, path: &str) -> io::Result<()> {
@@ -629,58 +760,50 @@ impl Disk for TestDisk {
 
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         self.rename_nodes(true, |state| {
-            let node = state.find(from)?;
+            let (node, there) = state.renamed(from, to)?;
             // Not the node itself under its name in another case.
-            if state
-                .find(to)
-                .is_ok_and(|to| to != node && state.names(to).is_ok())
-            {
-                return Err(ErrorKind::IsADirectory.into());
+            let replaced = there.filter(|there| *there != node);
+            if replaced.is_some_and(|there| state.is_dir(there)) {
+                // Not even an empty one: not every file system of Windows can.
+                return Err(state.taken_by_dir());
             }
-            let ((old_dir, old), (new_dir, new)) = (state.place(from)?, state.place(to)?);
-            let old = state.key(old_dir, &old);
-            // What is replaced can have its name in another case.
-            let replaced = state.key(new_dir, &new);
-            // It keeps that name, as on APFS. A file renamed to its own name
-            // gets the case asked for.
-            let is_other = state.find(to).is_ok_and(|to| to != node);
-            let name = if is_other { replaced.clone() } else { new };
-            let mut put = vec![(replaced, None), (name, Some(node))];
-            if old_dir == new_dir {
-                put.insert(0, (old, None));
-                return Ok(vec![(old_dir, put)]);
+            if replaced.is_some() && state.is_dir(node) {
+                return Err(ErrorKind::NotADirectory.into());
             }
-            Ok(vec![(new_dir, put), (old_dir, vec![(old, None)])])
+            let (dir, mut name) = state.place(to)?;
+            if replaced.is_some() {
+                // The name stays in the case it had, as on APFS.
+                name = state.key(dir, &name);
+            }
+            state.moved(node, from, (dir, name))
         })
     }
 
     fn rename_new(&self, from: &str, to: &str) -> io::Result<()> {
+        let is_exclusive = !self.state().is_windows || self.state().find(to).is_ok();
         let late = self.state().late.take_if(|(path, _)| path == to);
         if let Some((path, content)) = late {
             self.create(&path, &content)?;
         }
+        if !is_exclusive {
+            return self.rename(from, to);
+        }
         self.rename_nodes(true, |state| {
-            let node = state.find(from)?;
-            if state.find(to).is_ok() {
+            let (node, there) = state.renamed(from, to)?;
+            if there.is_some() {
                 return Err(ErrorKind::AlreadyExists.into());
             }
-            let ((old_dir, old), (new_dir, new)) = (state.place(from)?, state.place(to)?);
-            let gone = (state.key(old_dir, &old), None);
-            if old_dir == new_dir {
-                return Ok(vec![(old_dir, vec![gone, (new, Some(node))])]);
-            }
-            Ok(vec![
-                (new_dir, vec![(new, Some(node))]),
-                (old_dir, vec![gone]),
-            ])
+            state.moved(node, from, state.place(to)?)
         })
     }
 
     fn remove_file(&self, path: &str) -> io::Result<()> {
         self.rename_nodes(false, |state| {
-            state.file(path)?;
+            if state.is_dir(state.find(path)?) {
+                return Err(state.taken_by_dir());
+            }
             let (dir, name) = state.place(path)?;
-            Ok(vec![(dir, vec![(state.key(dir, &name), None)])])
+            Ok(vec![(dir, vec![(name, None)])])
         })
     }
 
@@ -689,6 +812,10 @@ impl Disk for TestDisk {
     }
 
     fn sync_dir(&self, path: &str) -> io::Result<()> {
+        if self.state().is_windows {
+            components(path)?;
+            return self.changing(false).and_then(|(_, fault)| broken(fault));
+        }
         self.flush(path, State::directory)
     }
 
