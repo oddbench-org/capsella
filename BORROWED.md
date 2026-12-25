@@ -39,7 +39,9 @@ Commands: `cargo test --workspace --locked --no-fail-fast` and, with Python
 | --- | --- | ---: | ---: | ---: |
 | `crates/cli` | GPL-3.0-only | 95 | 0 | 1 |
 | `crates/core` | Apache-2.0 | 346 | 0 | 3 |
+| `crates/core/src/words` | MIT | - | - | - |
 | `crates/format-ref` | Apache-2.0 | 163 | 0 | 0 |
+| `crates/format-ref/src/words` | MIT | - | - | - |
 | `crates/manifest-sim` | GPL-3.0-only | 14 | 0 | 4 |
 | `crates/storage` | Apache-2.0 | 131 | 0 | 0 |
 | `crates/vfs` | Apache-2.0 | 385 | 0 | 2 |

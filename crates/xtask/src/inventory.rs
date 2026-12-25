@@ -157,9 +157,9 @@ pub fn permitted(inventory: &str, source: &Source) -> Result<bool, String> {
 /// A folder or a file of a source: a row of a table in `Sources`, below the
 /// heading that names the repository and the commit.
 pub struct Folder<'a> {
-    repository: &'a str,
-    commit: &'a str,
-    path: &'a str,
+    pub repository: &'a str,
+    pub commit: &'a str,
+    pub path: &'a str,
     pub license: &'a str,
     /// How many tests passed and failed, if anything there runs by itself.
     pub tests: Option<(u32, u32)>,
