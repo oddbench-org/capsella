@@ -23,8 +23,7 @@
 //! - lists of words and passwords: `tests/inventory.rs` checks them.
 //!
 //! Not checked yet: whether the copy ends where its line says, whether a crate
-//! uses the code, and the `NOTICE` of the source. The `#!` line of a script and the
-//! line about a permission count as code.
+//! uses the code, and the `NOTICE` of the source.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -84,9 +83,17 @@ pub fn may_enter(to: &str, says: &str, from: &str, permitted: bool) -> bool {
     }
 }
 
-/// What stands below a provenance line.
-fn below(text: &str, number: usize) -> String {
-    text.split_inclusive('\n').skip(number).collect()
+/// What stands below a provenance line, from the first line of its code on.
+fn below(text: &str, mut number: usize, source: &Source) -> String {
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    if source.first == 1 && number == 2 && text.starts_with("#!/") {
+        // The first line of a script has to stay the first one.
+        lines.swap(0, 1);
+        number = 1;
+    }
+    let next = lines.get(number).copied().unwrap_or_default();
+    let code = number + usize::from(next.trim_end().ends_with(PERMITTED));
+    lines.into_iter().skip(code).collect()
 }
 
 /// The commit that brought a provenance line, and what stood below it there, by
@@ -111,16 +118,14 @@ fn brought(root: &Path) -> Result<BTreeMap<String, Copy>, String> {
         } else if !part.is_empty() && !markdown(part) {
             let text = git(root, &["cat-file", "blob", &format!("{commit}:{part}")])?;
             for (number, line) in comments(part, &text)? {
-                if origin(line).is_none() {
-                    continue;
-                }
+                let Some(source) = origin(line) else { continue };
                 let copy = copies.entry(line.to_string()).or_insert_with(|| Copy {
                     commit: commit.to_string(),
                     below: Vec::new(),
                 });
                 if copy.commit == commit {
                     let place = format!("{part}:{number}");
-                    copy.below.push((place, below(&text, number)));
+                    copy.below.push((place, below(&text, number, &source)));
                 }
             }
         }
