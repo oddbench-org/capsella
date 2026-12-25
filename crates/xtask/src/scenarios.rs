@@ -6,6 +6,7 @@
 //! - a test is a function under `#[test]` or `#[<path>::test]`;
 //! - `cfg` and `cfg_attr` are not evaluated, so a test that they leave out or
 //!   ignore counts as one that runs;
+//! - so does a test in a file that no target compiles;
 //! - in the document a `###` line is a scenario even inside a fenced block.
 
 use std::collections::BTreeMap;
