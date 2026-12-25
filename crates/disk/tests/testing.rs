@@ -1,20 +1,26 @@
 //! What the disk for tests keeps, what it loses, and how it fails.
 
+mod check;
 #[cfg(unix)]
 mod common;
 
 use std::{
     collections::BTreeSet,
     io::{self, ErrorKind},
+    sync::Arc,
 };
 
 use capsella_disk::{
     Disk,
     testing::{Fault, TestDisk},
 };
+use check::{check, kind};
 
-fn kind<T: std::fmt::Debug>(result: io::Result<T>) -> ErrorKind {
-    result.unwrap_err().kind()
+#[test]
+fn both_disks_behave_alike() {
+    check(&TestDisk::new(), false);
+    check(&TestDisk::ignoring_case(), false);
+    check(&Arc::new(TestDisk::new()), false);
 }
 
 /// Every operation that a fault can hit. Each would work on [`with_files`].
