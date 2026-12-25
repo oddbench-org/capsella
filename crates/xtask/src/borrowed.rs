@@ -106,8 +106,11 @@ struct Copy {
 
 /// Every provenance line that a commit brought, with the oldest such commit.
 fn brought(root: &Path) -> Result<BTreeMap<String, Copy>, String> {
+    if git(root, &["rev-parse", "--is-shallow-repository"])?.trim() != "false" {
+        return Err("the history is cut off, get it with `git fetch --unshallow`".to_string());
+    }
     let log = "log -z --reverse --topo-order --root --no-show-signature --no-renames \
-               --no-textconv --diff-filter=AM --name-only";
+               --no-textconv --text -O/dev/null --diff-filter=AM --name-only";
     let mut log: Vec<&str> = log.split_whitespace().collect();
     log.extend(["--format=commit %H", "-GFrom oddbench-org/"]);
     let log = git(root, &log)?;
@@ -148,12 +151,13 @@ fn start<'a>(lines: &[&'a str]) -> Vec<&'a str> {
 /// Compares a copy, as it came, with the lines of the source. These are read
 /// from its clone beside this repository.
 fn compare(root: &Path, source: &Source, copy: Option<&Copy>) -> Result<(), String> {
-    let copy = copy.ok_or("cannot be compared: no commit brings this line")?;
+    let copy = copy.ok_or("cannot be compared: no commit brings this line, commit the copy")?;
     let project = source.repository.trim_start_matches("oddbench-org/");
     let clone = root.join("..").join(project);
+    let advice = "clone it beside this repository, or run `git fetch` there";
+    let failed = |error| format!("cannot be compared with {project}: {error}: {advice}");
     let file = format!("{}:{}", source.commit, source.path);
-    let text = git(&clone, &["cat-file", "blob", &file])
-        .map_err(|error| format!("cannot be compared with {project}: {error}"))?;
+    let text = git(&clone, &["cat-file", "blob", &file]).map_err(failed)?;
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let named = lines.get(source.first - 1..source.last).ok_or_else(|| {
         let count = lines.len();
