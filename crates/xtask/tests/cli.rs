@@ -9,7 +9,7 @@ fn unknown_command_fails() {
         .output()
         .expect("cannot run xtask");
 
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(3));
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(message.contains("unknown command: nope"), "{message}");
     assert!(message.contains("commands:\n"), "{message}");
