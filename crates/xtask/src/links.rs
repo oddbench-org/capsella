@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Options, Parser, Tag};
+use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 /// The files that git tracks, relative to `root`, which must be the top of a
 /// checkout: git is not left to look for one further up.
@@ -50,6 +50,15 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// Adds the anchor GitHub gives to a heading that reads as `heading`.
+fn add_anchor(anchors: &mut Vec<String>, heading: &str) {
+    let kept = |c: &char| c.is_alphanumeric() || " -_".contains(*c);
+    let lower = heading.to_lowercase();
+    let base = lower.chars().filter(kept).collect::<String>();
+    let base = base.replace(' ', "-");
+    anchors.push(base);
+}
+
 /// What a Markdown file points to, and what in it can be pointed to.
 #[derive(Default)]
 struct Document {
@@ -57,6 +66,7 @@ struct Document {
     links: Vec<(usize, String)>,
     /// Labels of references that have no definition, with lines.
     undefined: Vec<(usize, String)>,
+    anchors: Vec<String>,
 }
 
 /// Reads a file as GitHub would.
@@ -79,22 +89,42 @@ fn parse(text: &str) -> Document {
         let start = line(definition.span.start);
         document.links.push((start, definition.dest.to_string()));
     }
+    // The text of the heading being read.
+    let mut heading: Option<String> = None;
     for (event, range) in parser.into_offset_iter() {
-        if let Event::Start(
-            Tag::Link {
-                link_type: LinkType::Inline | LinkType::Autolink,
-                dest_url,
-                ..
+        match event {
+            Event::Start(
+                Tag::Link {
+                    link_type: LinkType::Inline | LinkType::Autolink,
+                    dest_url,
+                    ..
+                }
+                | Tag::Image {
+                    link_type: LinkType::Inline,
+                    dest_url,
+                    ..
+                },
+            ) => {
+                let link = (line(range.start), dest_url.to_string());
+                document.links.push(link);
             }
-            | Tag::Image {
-                link_type: LinkType::Inline,
-                dest_url,
-                ..
-            },
-        ) = event
-        {
-            let link = (line(range.start), dest_url.to_string());
-            document.links.push(link);
+            Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some(heading) = heading.take() {
+                    add_anchor(&mut document.anchors, &heading);
+                }
+            }
+            Event::Text(text) | Event::Code(text) => {
+                if let Some(heading) = &mut heading {
+                    heading.push_str(&text);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if let Some(heading) = &mut heading {
+                    heading.push(' ');
+                }
+            }
+            _ => {}
         }
     }
     document.links.sort();
@@ -147,11 +177,26 @@ fn read(root: &Path, file: &str) -> Result<String, String> {
 
 /// Whether the link in `file` leads nowhere.
 fn dead(root: &Path, files: &[String], file: &str, link: &str) -> Result<bool, String> {
-    let target = resolve(file, &decode(link)).filter(|_| !link.is_empty());
+    let (path, anchor) = link.split_once('#').unwrap_or((link, ""));
+    let target = match path {
+        "" if link.is_empty() => None,
+        "" => Some(file.to_string()),
+        _ => resolve(file, &decode(path)),
+    };
     let Some(target) = target.filter(|target| exists(root, files, target)) else {
         return Ok(true);
     };
-    Ok(link.ends_with('/') && files.contains(&target))
+    let folder = !files.contains(&target);
+    if path.ends_with('/') && !folder {
+        return Ok(true);
+    }
+    if anchor.is_empty() || !(folder || markdown(&target)) {
+        return Ok(false);
+    }
+    Ok(folder
+        || !parse(&read(root, &target)?)
+            .anchors
+            .contains(&decode(anchor)))
 }
 
 /// Checks the links of every tracked Markdown file under `root`.
