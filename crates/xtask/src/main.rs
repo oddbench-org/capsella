@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 mod licenses;
+mod links;
 mod scenarios;
 
 /// One `cargo xtask` command.
@@ -21,6 +22,10 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "scenarios",
         run: scenarios::run,
+    },
+    Command {
+        name: "links",
+        run: links::run,
     },
 ];
 
