@@ -26,7 +26,8 @@ Each item names a file here and repeats every provenance line in it.
 The tests of each source at one commit. They ran on 25 December 2026 with Rust
 1.100 on macOS 27 (arm64), in fresh clones. The authors have switched off the
 ignored ones, most because they take minutes or only measure time. Where no
-number stands, nothing runs by itself.
+number stands, nothing runs by itself. A newer commit gets a part of its own: the
+rows of an older one stay as long as code from it is here.
 
 ### `oddbench-org/clatra` at `8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1`
 

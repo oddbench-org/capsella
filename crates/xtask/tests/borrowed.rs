@@ -96,13 +96,22 @@ impl Sample {
             format!("- `{file}`: a sample.\n\n  `{line}`\n\n")
         });
         let copies: String = copies.collect();
-        let commit = self.git("clatra", &["rev-parse", "HEAD"]);
-        let commit = commit.trim();
+        let mut folders = String::new();
+        for (project, rows) in FOLDERS {
+            if !self.0.join(project).exists() {
+                continue;
+            }
+            let commit = self.git(project, &["rev-parse", "HEAD"]);
+            let commit = commit.trim();
+            folders += &format!("### `oddbench-org/{project}` at `{commit}`\n\n");
+            for (folder, license) in rows {
+                folders += &format!("| `{folder}` | {license} | 1 | 0 | 0 |\n");
+            }
+        }
         let text = format!(
             "# Borrowed code\n\n## In this repository\n\n{copies}\
-             ## Permissions\n\n## Sources\n\n\
-             ### `oddbench-org/clatra` at `{commit}`\n\n\
-             | `crates/core` | Apache-2.0 | 1 | 0 | 0 |\n\n\
+             ## Permissions\n\n- `oddbench-org/clatra crates/cli/src/keys.rs`: a sample.\n\n\
+             ## Sources\n\n{folders}\n\
              ## Decisions\n\nEach item is a decision.\n\n### 1. Sample\n"
         );
         self.write("capsella/BORROWED.md", &text);
@@ -137,6 +146,25 @@ impl Drop for Sample {
 
 /// The borrowed file.
 const CBOR: &str = "capsella/crates/format/src/cbor.rs";
+
+/// Folders of the sources, with their licenses.
+const FOLDERS: [(&str, &[(&str, &str)]); 3] = [
+    (
+        "clatra",
+        &[
+            ("crates/cli", "GPL-3.0-only"),
+            ("crates/core", "Apache-2.0"),
+            ("crates/core/src/words", "MIT"),
+            ("crates/manifest-sim", "GPL-3.0-only"),
+            ("crates/xtask", "GPL-3.0-only"),
+            ("deny.toml", "GPL-3.0-only"),
+            ("tools/check-vectors", "GPL-3.0-only"),
+            ("vectors", "GPL-3.0-only"),
+        ],
+    ),
+    ("hikae", &[("crates/wire", "Apache-2.0")]),
+    ("kamori", &[("apps/cloud-server", "AGPL-3.0-only")]),
+];
 
 /// The file that the code comes from.
 fn source_text() -> String {
@@ -288,4 +316,106 @@ fn item_above_the_first_heading_fails() {
     let text = inventory.replace("### 1. Sample", "- take: clatra cbor.rs\n\n### 1. Sample");
     sample.write("capsella/BORROWED.md", &text);
     sample.fails(&["BORROWED.md: unclear: - take: clatra cbor.rs"]);
+}
+
+#[test]
+fn license_follows_the_folder() {
+    const APACHE: &str = "Apache-2.0";
+    const GPL: &str = "GPL-3.0-only";
+    const AGPL: &str = "AGPL-3.0-only";
+    let sample = Sample::new("license");
+    sample.write("kamori/README.md", "");
+    sample.commit("kamori");
+    let mut copies = Vec::new();
+    // A source, the folder it goes to, the license in the provenance line, and
+    // whether the code may stand there under it.
+    let cases = [
+        ("clatra crates/core/src/a.rs", "crates/format", APACHE, true),
+        ("clatra crates/core/src/a.rs", "crates/cli", APACHE, true),
+        ("clatra crates/core/src/a.rs", "crates/format", GPL, false),
+        ("clatra crates/cli/src/a.rs", "crates/cli", GPL, true),
+        ("clatra crates/cli/src/a.rs", "crates/xtask", GPL, true),
+        ("clatra crates/cli/src/a.rs", "crates/client", GPL, false),
+        ("clatra crates/cli/src/a.rs", "crates/format", GPL, false),
+        ("clatra crates/cli/src/a.rs", "crates/format", APACHE, false),
+        (
+            "clatra crates/manifest-sim/a.rs",
+            "crates/format",
+            APACHE,
+            false,
+        ),
+        (
+            "clatra crates/xtask/src/a.rs",
+            "crates/format",
+            APACHE,
+            false,
+        ),
+        ("clatra tools/check-vectors/a.rs", "tools", GPL, false),
+        ("clatra vectors/v1/a.json", "crates/crypto", APACHE, false),
+        ("clatra deny.toml", "crates/format", APACHE, false),
+        (
+            "clatra crates/cli/src/keys.rs",
+            "crates/platform",
+            APACHE,
+            true,
+        ),
+        (
+            "clatra crates/cli/src/keys.rs",
+            "crates/platform",
+            GPL,
+            false,
+        ),
+        ("clatra crates/cli/src/keys.rs", "crates/cli", GPL, true),
+        (
+            "clatra crates/core/src/words/english.txt",
+            "crates/format",
+            APACHE,
+            false,
+        ),
+        ("clatra crates/unlisted/a.rs", "crates/cli", APACHE, false),
+        ("clatra crates/corelib/a.rs", "crates/cli", APACHE, false),
+        ("kamori apps/cloud-server/a.rs", "crates/cli", AGPL, false),
+        ("kamori apps/cloud-server/a.rs", "crates/cli", GPL, false),
+        ("kamori apps/web-frontend/a.ts", "crates/cli", AGPL, false),
+        (
+            "kamori apps/kamori-desktop/a.rs",
+            "crates/cli",
+            APACHE,
+            false,
+        ),
+    ];
+    for (at, (source, folder, license, _)) in cases.iter().enumerate() {
+        let file = format!("{folder}/src/case{at}.rs");
+        let line = sample.line(&format!("{source}#L1-L1"));
+        let line = line.replace(APACHE, license);
+        let note =
+            "// The source says GPL-3.0-only; its owner allowed Apache-2.0, see BORROWED.md.";
+        sample.write(&format!("capsella/{file}"), &format!("{line}\n{note}\n"));
+        copies.push((file, line));
+    }
+    let listed: Vec<_> = copies
+        .iter()
+        .map(|(f, l)| (f.as_str(), l.as_str()))
+        .collect();
+    sample.list(&listed);
+    sample.git("capsella", &["add", "--all"]);
+
+    let (_, errors) = sample.run();
+
+    for ((file, line), (.., may)) in copies.iter().zip(cases) {
+        let wrong = errors.contains(&format!("{file}:1: the license"));
+        assert_eq!(wrong, !may, "{file}: {line}: {errors}");
+    }
+
+    // Without the second line a reader sees no reason for the other license.
+    let (file, line) = &copies[13];
+    sample.write(&format!("capsella/{file}"), &format!("{line}\n"));
+    sample.fails(&[&format!("{file}:1: the next line must be `The source says")]);
+
+    // The rows of a newer commit say nothing about an older one.
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    sample.write("clatra/README.md", "");
+    sample.commit("clatra");
+    sample.list(&[("crates/format/src/cbor.rs", &line)]);
+    sample.fails(&["format/src/cbor.rs:1: the license of the source is not in `Sources`"]);
 }
