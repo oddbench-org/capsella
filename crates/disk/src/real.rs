@@ -10,6 +10,11 @@
 //!   same name in another folder;
 //! - the folder itself becomes one, and `list` gives the names in another folder;
 //! - on Windows a file becomes one too, and is read or written elsewhere.
+//!
+//! The tests show that a flush is asked for, not what a power loss leaves. The
+//! systems promise it: `F_FULLFSYNC` on macOS, `fsync` on Linux, for a folder too.
+//! On Windows a new name is to be stored together with its file, see `rename`, and
+//! a removed one can come back.
 
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
@@ -246,7 +251,7 @@ impl Disk for RealDisk {
         let to = self.resolve(to)?;
         fs::rename(self.resolve(from)?, &to)?;
         if cfg!(windows) && to.is_file() {
-            // `sync_dir` can do nothing there. Flushing the file also flushes
+            // `sync_dir` can do nothing there. Flushing the file should also flush
             // the journal of the file system with the new name. A folder
             // cannot be opened for that.
             FLUSHES.flush(&open_file(&to, OpenOptions::new().write(true))?)?;
@@ -270,8 +275,7 @@ impl Disk for RealDisk {
 
     fn sync_dir(&self, path: &str) -> io::Result<()> {
         let full = self.resolve(path)?;
-        // Windows cannot flush a directory, see `rename`. A new or removed name
-        // may be lost there, but not out of order.
+        // Windows cannot flush a directory, see `rename`.
         if cfg!(unix) {
             let folder = match path {
                 // It may be a link.
