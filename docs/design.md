@@ -828,3 +828,72 @@ The same set of operations gives the same vault in any order of delivery.
   entries.
 - A field or type from a newer version is kept as it is and is shown with a
   request to update the app.
+
+### Snapshot
+
+A snapshot holds the state of the vault at the given ends of the logs. It is
+encrypted, signed by a device and padded to a multiple of 64 KiB. For 1000
+entries this is 256 KiB by a calculation on synthetic data, without history.
+
+- A snapshot is created at every access change and when the log has grown since
+  the previous snapshot, by default by 256 records or 1 MiB. It is made by the
+  device whose record crossed the threshold.
+- For each field it keeps the current versions and their numbers, so a late edit
+  merges the same way as before the log was compacted.
+- Each device computes the state at the same point by itself and compares the
+  hash. The snapshot carries over the sealed fields of entries with confirmation
+  byte for byte, so they are compared too. On a mismatch the snapshot is not
+  used, and the app reports it.
+- A new or returned device cannot recompute a snapshot. It takes only the
+  snapshot named by the access file in force, or a later snapshot of the same
+  epoch that the other devices that are not removed have confirmed, except the
+  long silent ones. Who has been silent for long is seen from the signed header
+  of the snapshot: it records when each device last wrote. If someone has not
+  confirmed the snapshot, the app shows who it is and when they were online.
+  When connecting by QR code there is no such warning: the state code covers the
+  snapshot too.
+- A device confirms a snapshot and the deletions it has seen in its next log
+  record. If there are no edits, it writes a record with only the confirmation.
+  Old records are deleted when all have confirmed the snapshot. In a folder this
+  needs at least one other device, see step 5 in the section "Access change".
+- A device confirms a snapshot only if it covers everything that the device has
+  already confirmed or done; the snapshot from an accepted access file counts as
+  confirmed. So of two snapshots made at the same time, all will confirm no more
+  than one, and cleanup goes only by it. If neither is confirmed, the old
+  records remain, and the next snapshot will cover both. A "later" snapshot
+  means exactly this everywhere: it covers the previous one.
+- A device silent longer than the set period is not waited for. On returning, it
+  starts from the snapshot and adds its edits that are not in it. A record of
+  another device that it has, but the snapshot does not, it considers purged: it
+  shows it in the trash and erases it after the trash period.
+
+### Attachments
+
+An attachment is stored as a separate encrypted file. The format is described
+and tested in the first subproject. Attachments appear in the interface in
+subproject 9.
+
+- **Key:** each attachment has its own random key and identifier. In an entry
+  with confirmation the attachment key is sealed together with the secret
+  fields.
+- **Blocks of 64 KiB:** the block number and the total file length are part of
+  the check. So blocks cannot be reordered, repeated or cut off.
+- **The hash** of the encrypted file is in the entry and is compared before
+  showing. So a removed device that knows the old key will not slip in another
+  file.
+- **The size** is padded up to a step, not less than 64 KiB and not more than
+  12% on top for large files. The storage does not see the exact length of a
+  file.
+- **Identical files are not merged:** otherwise the storage would learn of the
+  match.
+- **Order:** the record about an attachment gets into the log only after the
+  file is uploaded and checked. Other edits do not wait for it.
+- **Replacement and deletion:** a new version is a new file. The previous one is
+  deleted when the record about it is finally purged on all devices.
+- **Opening:** the decrypted file goes into a temporary folder with owner-only
+  permissions and is deleted on closing or locking. The program that opened it
+  may keep a copy of its own, and the app says so.
+- **An access change** does not re-encrypt attachments. A removed device could
+  have downloaded them earlier and will be able to download them later if it
+  still has the storage sign-in. It will not get the keys of new attachments.
+- **Format limit:** 1 GiB per file.
