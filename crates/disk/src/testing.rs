@@ -1,5 +1,19 @@
 // From oddbench-org/clatra crates/storage/src/testing.rs#L1-L971 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.
-//! Disks for tests.
+//! A disk in memory for tests. It keeps what [`Disk`] promises, loses what it does
+//! not promise, and fails when it is told to.
+//!
+//! Where systems differ, it takes the harder case: names reach the drive in any
+//! order, a failed flush leaves names in doubt too, and `list` does not sort. Where
+//! neither is harder, there is a choice: [`TestDisk::ignoring_case`] and
+//! [`TestDisk::like_windows`].
+//!
+//! What it does not show:
+//! - rights of new files, links, and names that are not Unicode;
+//! - `WouldBlock` because of a lease, and a lock that a network drive gives twice;
+//! - a rename inside one folder that a power loss leaves half done, as on FAT32;
+//! - damage beside the bytes that were being written;
+//! - that the old content can be read again after a failed flush, without a restart;
+//! - a flush that hangs.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,8 +42,9 @@ pub enum Fault {
     /// the drive by itself. It goes for names too, as on a file system without a
     /// journal.
     Once,
-    /// This operation works, but just before it a flush of something else on
-    /// the device fails, and only [`Disk::failed_flushes`] tells.
+    /// This operation works, but just before it a flush fails somewhere else in
+    /// the program. It leaves the same doubt, and only [`Disk::failed_flushes`]
+    /// tells.
     Elsewhere,
     /// As [`Fault::Once`], but every later change fails too until
     /// [`TestDisk::resume`], as on a disk that may only be read. Reading works.
@@ -181,8 +196,9 @@ impl TestDisk {
         }))
     }
 
-    /// Another disk of the same device: a power loss stops both. A flush that
-    /// fails takes with it what was written to either of them.
+    /// Another disk of the same device and the same program: a power loss stops
+    /// both, so restart each. A flush that fails leaves in doubt what was written
+    /// to either of them.
     pub fn beside(&self) -> TestDisk {
         let (disk, ours) = (TestDisk::new(), self.state());
         let mut state = disk.state();
@@ -194,13 +210,15 @@ impl TestDisk {
     }
 
     /// A sync client brings this file in the last moment before
-    /// [`Disk::rename_new`] gives something its name.
+    /// [`Disk::rename_new`] gives something its name. That is a step of its own
+    /// for [`TestDisk::fail_after`].
     pub fn arrives_late(&self, path: &str, content: &[u8]) {
         self.state().late = Some((path.into(), content.to_vec()));
     }
 
     /// A disk that takes names in another case for the same name. A rename
-    /// over another file keeps the name that one had.
+    /// over another file keeps the name that one had. [`Disk::rename_new`] cannot
+    /// change only the case, although it can on macOS.
     pub fn ignoring_case() -> TestDisk {
         let disk = TestDisk::new();
         disk.state().ignores_case = true;
@@ -222,7 +240,9 @@ impl TestDisk {
         disk
     }
 
-    /// Lets `count` changing operations succeed and breaks the next one.
+    /// Lets `count` changing operations pass and breaks the next one. Flushes and
+    /// locks count too, reading does not. Counting up until [`TestDisk::resume`]
+    /// finds the fault still waiting breaks every step once.
     pub fn fail_after(&self, count: usize, fault: Fault) {
         self.state().fault = Some((count, fault));
     }
@@ -246,7 +266,7 @@ impl TestDisk {
         self.state().bytes_read
     }
 
-    /// Flushes everything.
+    /// Makes sure of everything so far, also of what is in doubt.
     pub fn settle(&self) {
         for node in &mut self.state().nodes {
             node.fates().for_each(|fate| *fate = Fate::Flushed);
