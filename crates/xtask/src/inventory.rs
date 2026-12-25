@@ -78,18 +78,22 @@ pub fn names_source(text: &str) -> bool {
 
 /// What `In this repository` lists: files, each with every provenance line in it.
 pub fn copies(inventory: &str) -> Result<BTreeSet<(&str, &str)>, String> {
+    let mut files = Vec::new();
     let mut copies = BTreeSet::new();
-    for item in section(inventory, "In this repository")?
-        .split("\n- ")
-        .skip(1)
-    {
-        let file = item.strip_prefix('`').and_then(|rest| rest.split_once('`'));
-        let (file, _) = file.ok_or_else(|| unclear(item))?;
-        let quoted = item
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix('`'));
-        let lines = quoted.filter_map(|line| line.strip_suffix('`'));
-        copies.extend(lines.filter(|l| origin(l).is_some()).map(|l| (file, l)));
+    for line in section(inventory, "In this repository")?.lines() {
+        let item = line.strip_prefix("- `");
+        files.extend(item.and_then(|item| Some(item.split_once('`')?.0)));
+        let quoted = line.trim().strip_prefix('`');
+        let quoted = quoted.and_then(|line| line.strip_suffix('`'));
+        match (files.last(), quoted.filter(|line| origin(line).is_some())) {
+            (Some(file), Some(line)) => _ = copies.insert((*file, line)),
+            (_, None) if !names_source(line) => {}
+            _ => return Err(unclear(line)),
+        }
+    }
+    files.retain(|file| !copies.iter().any(|(listed, _)| listed == file));
+    if let [file, ..] = files[..] {
+        return Err(format!("BORROWED.md: no provenance line for `{file}`"));
     }
     Ok(copies)
 }

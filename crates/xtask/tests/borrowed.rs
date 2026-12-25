@@ -243,3 +243,23 @@ fn only_comments_count_in_other_files() {
         sample.fails(&[&format!("other.txt:{number}: names a source, but not as")]);
     }
 }
+
+#[test]
+fn record_without_file_fails() {
+    let sample = Sample::new("record-without-file");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let other = sample.line("clatra crates/core/src/cbor.rs#L7-L7");
+    let both = format!("{line}\n{other}");
+    let file = "crates/format/src/cbor.rs";
+    sample.list(&[(file, &both), ("crates/format/src/gone.rs", &line)]);
+    sample.fails(&[
+        "BORROWED.md: `crates/format/src/cbor.rs` has no line // From oddbench-org/clatra crates/core/src/cbor.rs#L7-L7",
+        "BORROWED.md: `crates/format/src/gone.rs` has no line // From",
+    ]);
+
+    sample.list(&[(file, &line), ("crates/a.rs", "")]);
+    sample.fails(&["BORROWED.md: no provenance line for `crates/a.rs`"]);
+    let short = "// From oddbench-org/clatra crates/core/src/cbor.rs";
+    sample.list(&[(file, &format!("{line}\n{short}"))]);
+    sample.fails(&[&format!("BORROWED.md: unclear:   `{short}`")]);
+}
