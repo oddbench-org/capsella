@@ -362,6 +362,19 @@ texts also go with every program that contains the lists.
   The same count, and folders whose names cannot be read. Such folders are
   needed in tests here too, but with the error for a lost permission, so they
   are added here together with it.
+- not needed, `d6dba33b5c85f20e2b591f77e7a6fa23f0c71c379d63444e847cdc7a3e03baa6`: `crates/core/src/header.rs`, `crates/core/src/lib.rs`, `crates/core/src/types.rs`, `crates/storage/src/layout.rs`
+  The lines copied or to be taken are the same. Around them an earlier form of
+  access is gone, and the labels have moved to a file of their own.
+- not needed, `d6dba33b5c85f20e2b591f77e7a6fa23f0c71c379d63444e847cdc7a3e03baa6`: `crates/core/src/entry.rs`
+  The size steps are the same. What has changed is the check of a length: there
+  a storage can do without padding, so the exact size is taken as well. Here
+  every attachment is padded, so one length fits a size.
+- not needed, `d6dba33b5c85f20e2b591f77e7a6fa23f0c71c379d63444e847cdc7a3e03baa6`: `crates/core/src/fingerprint.rs`
+  One label began another, so it has a new name. The labels here are Capsella's
+  own, and none may begin another.
+- not needed, `d6dba33b5c85f20e2b591f77e7a6fa23f0c71c379d63444e847cdc7a3e03baa6`: `crates/core/src/identity.rs`
+  The function that makes a random key pair is now only for tests. Here keys
+  come from a given seed, so it is not kept. The rest to be taken is the same.
 - not needed, `d6dba33b5c85f20e2b591f77e7a6fa23f0c71c379d63444e847cdc7a3e03baa6`: `crates/storage/tests/failed_flushes.rs`
   Only lines outside the copied ones have changed: the imports and the end, which
   stores a file of that project.
