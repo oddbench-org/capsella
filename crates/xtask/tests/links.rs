@@ -134,6 +134,7 @@ fn whole_repository_is_checked_from_a_subfolder() {
 
     let errors = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{errors}");
+    assert!(errors.contains("a.md:1: dead link `gone`"), "{errors}");
 }
 
 #[test]
