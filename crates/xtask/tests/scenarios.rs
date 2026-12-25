@@ -81,3 +81,25 @@ fn test_without_scenario_fails() {
     assert!(errors.contains(expected), "{errors}");
     assert!(!errors.contains("open_vault"), "{errors}");
 }
+
+#[test]
+fn ignored_test_is_reported() {
+    let tree = Tree::new(
+        "ignored",
+        "### open_vault\n### close_vault\n### lock_vault\n### wipe_vault\n",
+        concat!(
+            "// scenario: open_vault\n#[test]\n#[ignore]\nfn a() {}\n",
+            "// scenario: close_vault\n#[ignore = \"slow [1]\"]\n/// Text.\n#[test]\nfn b() {}\n",
+            "// scenario: wipe_vault\n#[test]\n#[ignore =\n    \"slow\"]\nfn c() {}\n",
+            // One test that runs is enough.
+            "// scenario: lock_vault\n#[test]\n#[ignore]\nfn d() {}\n",
+            "// scenario: lock_vault\n#[test]\nfn e() {}\n",
+        ),
+    );
+
+    let (code, output, errors) = tree.run();
+
+    assert_eq!(code, Some(0), "{errors}");
+    let expected = "scenarios not carried out:\n  open_vault\n  close_vault\n  wipe_vault\n";
+    assert_eq!(output, expected);
+}
