@@ -85,6 +85,28 @@ On a computer, separate processes run: only the agent has the keys, and only
 sync has the network. On a phone, the app and the autofill module use the same
 Rust core inside their own processes.
 
+```mermaid
+flowchart LR
+  subgraph computer["Computer: separate processes"]
+    clients["cli, desktop<br>clients of the agent"]
+    extension["extension"]
+    host["browser-host<br>bridge"]
+    agent["agent<br>the only process with the keys"]
+    sync["sync<br>the only process with the network"]
+    clients --> agent
+    extension --> host
+    host --> agent
+  end
+  subgraph phone["Phone"]
+    app["app<br>Rust core inside its process"]
+    autofill["autofill module<br>Rust core inside its process"]
+  end
+  storage[("storage")]
+  sync <-->|sealed files| storage
+  app <-->|sealed files| storage
+  autofill -->|sealed files| storage
+```
+
 ### Parts of the repository
 
 | Crate or folder | What it is responsible for |
@@ -114,6 +136,34 @@ No way into the vault rests on a single secret. Any two of the three things are
 needed: the password, a YubiKey, the recovery sheet. On your own device the
 second thing is the device itself, so there the password, biometrics or a
 YubiKey are enough.
+
+```mermaid
+flowchart LR
+  subgraph here["On this device"]
+    m1["Password + device secret"]
+    m2["Biometrics"]
+    m3["YubiKey + device secret"]
+    m4["Password + device key"]
+  end
+  subgraph any["On any device"]
+    m5["Password + YubiKey"]
+    m6["Password + recovery sheet"]
+    m7["YubiKey + recovery sheet,<br>if the vault has both"]
+  end
+  device["Device key"]
+  owner["Owner key"]
+  m1 --> device
+  m2 --> device
+  m3 --> device
+  m4 --> owner
+  m5 --> owner
+  m6 --> owner
+  m7 --> owner
+  device -->|receives| epoch["Epoch key"]
+  epoch -->|derives| keys["Log and snapshot keys"]
+  owner -->|receives| epoch
+  owner -->|signs| lists["Device list and unlock methods"]
+```
 
 ### Algorithms
 
