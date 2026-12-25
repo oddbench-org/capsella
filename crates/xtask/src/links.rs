@@ -15,6 +15,7 @@
 //! - front matter is read as ordinary text, so a `#` line in it, or its last
 //!   line, counts as a heading.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
@@ -198,7 +199,13 @@ fn read(root: &Path, file: &str) -> Result<String, String> {
 }
 
 /// Whether the link in `file` leads nowhere.
-fn dead(root: &Path, files: &[String], file: &str, link: &str) -> Result<bool, String> {
+fn dead(
+    root: &Path,
+    files: &[String],
+    documents: &BTreeMap<&str, Document>,
+    file: &str,
+    link: &str,
+) -> bool {
     let (path, anchor) = link.split_once('#').unwrap_or((link, ""));
     let target = match path {
         "" if link.is_empty() => None,
@@ -206,35 +213,37 @@ fn dead(root: &Path, files: &[String], file: &str, link: &str) -> Result<bool, S
         _ => resolve(file, &decode(path)),
     };
     let Some(target) = target.filter(|target| exists(root, files, target)) else {
-        return Ok(true);
+        return true;
     };
     let folder = !files.contains(&target);
     if path.ends_with('/') && !folder {
-        return Ok(true);
+        return true;
     }
     if anchor.is_empty() || !(folder || markdown(&target)) {
-        return Ok(false);
+        return false;
     }
-    Ok(folder
-        || !parse(&read(root, &target)?)
-            .anchors
-            .contains(&decode(anchor)))
+    let anchor = decode(anchor);
+    let found = documents.get(target.as_str());
+    folder || !found.is_some_and(|document| document.anchors.contains(&anchor))
 }
 
-/// Checks the links of every tracked Markdown file under `root`.
-fn check(root: &Path) -> Result<(), String> {
+/// Gives the text of a file of the repository.
+type Reader<'a> = dyn FnMut(&str) -> Result<String, String> + 'a;
+
+/// Checks the links of the Markdown files among `files`, which are under `root`.
+/// Each is read and parsed once.
+fn check(root: &Path, files: &[String], read: &mut Reader) -> Result<(), String> {
+    let mut documents = BTreeMap::new();
+    for file in files.iter().filter(|file| markdown(file)) {
+        documents.insert(file.as_str(), parse(&read(file)?));
+    }
     let mut problems = Vec::new();
-    let files = tracked(root)?;
-    for file in &files {
-        if !markdown(file) {
-            continue;
-        }
-        let document = parse(&read(root, file)?);
-        for (line, label) in document.undefined {
+    for (file, document) in &documents {
+        for (line, label) in &document.undefined {
             problems.push(format!("{file}:{line}: undefined reference `{label}`"));
         }
-        for (line, link) in document.links {
-            if !external(&link) && dead(root, &files, file, &link)? {
+        for (line, link) in &document.links {
+            if !external(link) && dead(root, files, &documents, file, link) {
                 problems.push(format!("{file}:{line}: dead link `{link}`"));
             }
         }
@@ -256,11 +265,32 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match check(root) {
+    let checked = tracked(root).and_then(|files| check(root, &files, &mut |file| read(root, file)));
+    match checked {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("links: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Parsing a long document again for every link into it takes minutes.
+    #[test]
+    fn each_file_is_read_once() {
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let files = ["README.md".to_string(), "SECURITY.md".to_string()];
+        let mut reads = Vec::new();
+        let mut read = |file: &str| {
+            reads.push(file.to_string());
+            Ok("# A\n\n[a](#a) [b](#a) [c](README.md#a) [d](SECURITY.md#a)\n".to_string())
+        };
+
+        assert_eq!(check(root, &files, &mut read), Ok(()));
+        assert_eq!(reads, files);
     }
 }
