@@ -258,3 +258,18 @@ fn dead_reference_definition_is_reported() {
     assert!(errors.contains("a.md:5: dead link `three`"), "{errors}");
     assert_eq!(errors.matches("dead link").count(), 2, "{errors}");
 }
+
+#[test]
+fn undefined_reference_is_reported() {
+    let text = "[guide][guied] [gone][] [plain] [^1]\n\n[^1]: note\n";
+    let tree = Tree::new("undefined", &[("a.md", text)]);
+
+    let (code, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for label in ["guied", "gone"] {
+        let expected = format!("a.md:1: undefined reference `{label}`");
+        assert!(errors.contains(&expected), "{errors}");
+    }
+    assert_eq!(errors.matches("reference").count(), 2, "{errors}");
+}
