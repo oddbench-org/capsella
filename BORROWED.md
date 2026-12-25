@@ -17,6 +17,11 @@ An item begins with `carried over` or `not needed`, names the whole hash of one
 commit of a source and the files it is about, and gives a reason. Nothing else
 may stand in that part.
 
+If code moved to another file, add an item for that file under `Decisions`, at
+the first commit that has the code there; later changes there are not listed
+otherwise. The same holds for a file that is split. That commit also needs a part
+under `Sources`.
+
 ## In this repository
 
 Each item names a file here and repeats every provenance line in it.

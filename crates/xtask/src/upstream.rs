@@ -144,7 +144,11 @@ fn report(root: &Path) -> Result<String, String> {
         for ((_, commit), (subject, paths)) in changes {
             report += &code(&format!("{commit} {subject}"));
             for path in paths {
-                report += &code(&format!("  {path}"));
+                let now = git(&clone, &["cat-file", "-e", &format!("{MAIN}:{path}")]);
+                let moved = " (gone: if it moved, record its new place under Decisions, \
+                             at the first commit that has it)";
+                let gone = if now.is_ok() { "" } else { moved };
+                report += &code(&format!("  {path}{gone}"));
             }
         }
     }
