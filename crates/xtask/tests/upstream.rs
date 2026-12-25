@@ -298,3 +298,34 @@ fn a_renamed_or_deleted_file_is_listed_as_gone() {
     ));
     assert_eq!(sample.report(), "");
 }
+
+/// The whole file counts, not only the recorded lines, and a change that a merge
+/// threw away is still a change.
+#[test]
+fn a_change_is_listed_wherever_it_is() {
+    let sample = Sample::upstream("wherever");
+    sample.write(&format!("{ORIGIN}/{TAKEN}"), "one\ntwo\nchanged\n");
+    let outside = sample.publish("Below the recorded lines");
+    assert!(sample.report().contains(&outside), "{}", sample.report());
+
+    sample.git(ORIGIN, &["branch", "early"]);
+    let change = sample.change(&[COPIED], "Change");
+    sample.borrow(&change);
+    assert_eq!(sample.report(), "");
+
+    // The merge brings back what the recorded commit has changed.
+    sample.git(ORIGIN, &["checkout", "--quiet", "early"]);
+    sample.write(&format!("{ORIGIN}/{READ_ONLY}"), "aside\n");
+    sample.publish("Aside");
+    sample.git(ORIGIN, &["checkout", "--quiet", "-"]);
+    let merge = ["merge", "--quiet", "--no-commit", "--no-ff", "early"];
+    sample.git(ORIGIN, &merge);
+    sample.write(&format!("{ORIGIN}/{COPIED}"), "one\ntwo\nthree\n");
+    let merged = sample.publish("Merge");
+
+    let listed = format!("    {merged} Merge\n      {COPIED}\n");
+    assert!(sample.report().contains(&listed), "{}", sample.report());
+    // Where a setting makes git follow a file, it leaves merges out.
+    sample.git("clatra", &["config", "log.follow", "true"]);
+    assert!(sample.report().contains(&listed), "{}", sample.report());
+}
