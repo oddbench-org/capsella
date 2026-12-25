@@ -53,13 +53,18 @@ fn copies_are_compared_on_every_merge_request() {
     for step in ["- run: cargo xtask borrowed", "fetch-depth: 0"] {
         assert!(job.contains(&step), "{step}");
     }
+    every_source_is_cloned(&job);
+}
+
+/// The job clones every repository that `BORROWED.md` has a commit of.
+fn every_source_is_cloned(job: &[&str]) {
     let clones = job
         .iter()
         .find_map(|line| line.strip_prefix("for repository in "));
     let clones = clones.and_then(|line| line.strip_suffix("; do"));
     let clones: Vec<&str> = clones.expect("no clones").split(' ').collect();
-    let inventory = std::fs::read_to_string(root.join("BORROWED.md"));
-    let inventory = inventory.expect("cannot read BORROWED.md");
+    let inventory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../BORROWED.md");
+    let inventory = std::fs::read_to_string(inventory).expect("cannot read BORROWED.md");
     for folder in folders(&inventory).unwrap() {
         let project = folder.repository.trim_start_matches("oddbench-org/");
         assert!(clones.contains(&project), "{project} is not cloned");
