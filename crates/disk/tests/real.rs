@@ -116,3 +116,61 @@ fn links_are_not_followed() {
     let kinds = disk.list("").unwrap();
     assert!(kinds.iter().all(|(_, k)| *k == NodeKind::Other));
 }
+
+/// The user chooses the root, so it may be a link.
+#[cfg(unix)]
+#[test]
+fn root_can_be_a_link() {
+    let (dir, links) = (TempDir::new(), TempDir::new());
+    let link = links.path().join("root");
+    std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+    check(&RealDisk::new(link));
+}
+
+/// Whoever can write in the folder can swap a file between the look at its name and
+/// the opening.
+#[cfg(unix)]
+#[test]
+fn file_swapped_for_a_link_or_a_pipe_is_not_used() {
+    use std::{fs, os::unix::fs::symlink, process::Command, sync::mpsc, thread, time::Duration};
+    let (outside, dir) = (TempDir::new(), TempDir::new());
+    let [secret, file, pipe] = ["secret", "file", "pipe"].map(|name| outside.path().join(name));
+    fs::write(&secret, b"secret").unwrap();
+    fs::write(&file, b"good").unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (name, next) = (dir.path().join("f"), dir.path().join("next"));
+
+    let disk = RealDisk::new(dir.path());
+    let (stop, stopped) = mpsc::channel::<()>();
+    let (done, result) = mpsc::channel();
+    thread::spawn(move || {
+        let mut good = 0;
+        while stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
+            if let Ok(content) = disk.read("f", 9) {
+                assert_eq!(content, b"good");
+                good += 1;
+            }
+            let _ = disk.write_at("f", 0, b"good");
+        }
+        done.send(good).unwrap();
+    });
+    for _ in 0..500 {
+        symlink(&secret, &next).unwrap();
+        fs::rename(&next, &name).unwrap();
+        for other in [&file, &pipe, &file] {
+            fs::hard_link(other, &next).unwrap();
+            fs::rename(&next, &name).unwrap();
+        }
+    }
+    drop(stop);
+    // A pipe would block for ever.
+    let good = result.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(good > 0);
+    assert_eq!(fs::read(&secret).unwrap(), b"secret");
+}
