@@ -22,6 +22,10 @@ name = "capsella-cli"
 version = "0.1.0"
 
 [[package]]
+name = "capsella-settings"
+version = "0.1.0"
+
+[[package]]
 name = "capsella-xtask"
 version = "0.1.0"
 dependencies = [

@@ -16,6 +16,6 @@ Nothing works yet: the `capsella` program only prints its version.
 
 ## License
 
-Licensing is per crate. The crates so far, `cli` and `xtask`, are under
-GPL-3.0-only ([LICENSE-GPL](LICENSE-GPL)). Library crates will be under
+Licensing is per crate. `cli` and `xtask` are under GPL-3.0-only
+([LICENSE-GPL](LICENSE-GPL)). The library crates, so far `settings`, are under
 Apache-2.0 ([LICENSE-APACHE](LICENSE-APACHE)).
