@@ -145,13 +145,21 @@ struct Report {
 /// An error means that something could not be read.
 fn check(root: &Path) -> Result<Report, String> {
     let document = read(&root.join(DOCUMENT))?;
-    let scenarios: Vec<_> = headings(&document).collect();
+    let mut problems = Vec::new();
+    let mut scenarios: Vec<(usize, &str)> = Vec::new();
+    for (line, name) in headings(&document) {
+        match scenarios.iter().find(|(_, known)| *known == name) {
+            Some((first, _)) => problems.push(format!(
+                "{DOCUMENT}:{line}: scenario `{name}` is already at line {first}"
+            )),
+            None => scenarios.push((line, name)),
+        }
+    }
     let mut files = Vec::new();
     sources(&root.join("crates"), &mut files)?;
     files.sort();
     // Each marked name, and whether one of its tests runs.
     let mut tested = BTreeMap::new();
-    let mut problems = Vec::new();
     for path in &files {
         let shown = path.strip_prefix(root).unwrap_or(path).display();
         for mark in marks(&read(path)?) {
