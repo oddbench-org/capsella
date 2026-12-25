@@ -3,7 +3,8 @@
 //! The rules read `cargo metadata` of the whole workspace, with all features
 //! and for the `PLATFORMS`, and go by the names and folders of the crates.
 //! They follow normal and build dependencies, direct and indirect, and leave
-//! dev-dependencies out. A rule for a crate that is not there yet holds.
+//! dev-dependencies out. A rule for a crate that is not there yet holds. The
+//! `testing` rule reads what the manifests declare instead.
 //!
 //! It can complain about more than a release holds: all features of all members
 //! count at once, and so does a feature that only a dev-dependency turns on in
@@ -16,7 +17,8 @@
 //! - network use through `std`, system calls, foreign libraries or a program
 //!   that is run;
 //! - code taken from another folder with `#[path]` or `include!`;
-//! - what a build script downloads or compiles by itself.
+//! - what a build script downloads or compiles by itself;
+//! - `testing` asked for on the command line of a release build.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
@@ -246,12 +248,56 @@ fn folders(root: &Path, crates: &Crates) -> Result<Vec<String>, String> {
     Ok(problems)
 }
 
+/// The places that turn the `testing` feature of a member on outside tests: a
+/// normal or build dependency that asks for it, and any other feature that
+/// does.
+fn testing(metadata: &Value, crates: &Crates) -> Result<Vec<String>, String> {
+    let ours = |name: &str| crates.values().any(|c| c.member && c.name == name);
+    let mut problems = Vec::new();
+    for package in list(metadata, "packages")? {
+        let name = text(package, "name")?;
+        // The released dependencies, by the key that features call them by.
+        let mut released = BTreeMap::new();
+        for dep in list(package, "dependencies")? {
+            if dep["kind"] == "dev" {
+                continue;
+            }
+            let to = text(dep, "name")?;
+            released.insert(dep["rename"].as_str().unwrap_or(to), to);
+            if ours(to) && list(dep, "features")?.iter().any(|f| f == "testing") {
+                problems.push(format!("{name} -> {to}: a dependency turns on `testing`"));
+            }
+        }
+        let features = package["features"].as_object();
+        for feature in features.ok_or("cargo metadata has no features")?.keys() {
+            if feature == "testing" {
+                continue;
+            }
+            for value in list(&package["features"], feature)? {
+                let value = value.as_str().ok_or("a feature lists a non-string")?;
+                let on = match value.split_once('/') {
+                    Some((key, "testing")) => released.get(key.trim_end_matches('?')).copied(),
+                    None if value == "testing" => Some(name),
+                    _ => None,
+                };
+                if let Some(to) = on.filter(|to| ours(to)) {
+                    problems.push(format!(
+                        "{name}: feature `{feature}` turns on `{to}/testing`"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(problems)
+}
+
 /// Every broken rule; an error means that something could not be read.
 fn check(root: &Path) -> Result<Vec<String>, String> {
     let metadata = metadata(root)?;
     let crates = crates(&metadata)?;
     let workspace = Path::new(text(&metadata, "workspace_root")?);
     let mut problems = folders(workspace, &crates)?;
+    problems.extend(testing(&metadata, &crates)?);
     for rule in RULES {
         for (id, from) in &crates {
             if from.member && (rule.applies)(from) {
