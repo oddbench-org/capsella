@@ -257,8 +257,8 @@ mod system {
     pub fn create_dir(place: &Place, is_shared: bool) -> io::Result<()> {
         let mode = new_mode(place, is_shared)?;
         mkdirat(&place.folder, &place.name, mode)?;
-        if is_shared && let Ok(made) = open(place, OFlags::RDONLY | OFlags::DIRECTORY) {
-            pass_rights(&made, mode);
+        if is_shared {
+            pass_rights_to_folder(place, mode);
         }
         Ok(())
     }
@@ -290,6 +290,18 @@ mod system {
             && !Mode::from_raw_mode(has.st_mode).contains(mode)
         {
             let _ = fchmod(made, mode);
+        }
+    }
+
+    /// The new folder is empty. Another one can have its name by now, as a private one
+    /// of the same owner.
+    pub fn pass_rights_to_folder(place: &Place, mode: Mode) {
+        let is_dot = |name: &CStr| matches!(name.to_bytes(), b"." | b"..");
+        if let Ok(made) = open(place, OFlags::RDONLY | OFlags::DIRECTORY)
+            && let Ok(mut inside) = Dir::read_from(&made)
+            && inside.all(|entry| entry.is_ok_and(|entry| is_dot(entry.file_name())))
+        {
+            pass_rights(&made, mode);
         }
     }
 
@@ -749,6 +761,32 @@ mod tests {
         // Otherwise the listing is enough.
         let told = kind(c"gone", FileType::Directory);
         assert_eq!(told, Some(NodeKind::Directory));
+    }
+
+    /// Whoever can write in the folder can swap the new one before it gets its rights.
+    #[cfg(unix)]
+    #[test]
+    fn folder_that_was_there_before_gets_no_rights() {
+        use rustix::fs::Mode;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = TempDir::new();
+        let disk = RealDisk::new(dir.path());
+        for name in ["new", "private", "empty"] {
+            disk.create_dir(name).unwrap();
+        }
+        disk.create("private/f", b"1").unwrap();
+        let link = disk.resolve("link").unwrap();
+        symlink("empty", dir.path().join("link")).unwrap();
+        let mode = Mode::from_raw_mode(0o750);
+        for place in ["new", "private"].map(|name| disk.resolve(name).unwrap()) {
+            system::pass_rights_to_folder(&place, mode);
+        }
+        system::pass_rights_to_folder(&link, mode);
+        let modes = ["new", "private", "empty"].map(|name| {
+            let found = dir.path().join(name).metadata().unwrap();
+            found.permissions().mode() & 0o777
+        });
+        assert_eq!(modes, [0o750, 0o700, 0o700]);
     }
 
     /// A program that is just being started has a copy of every open file, and with
