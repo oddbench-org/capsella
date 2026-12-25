@@ -26,7 +26,7 @@ use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Options, Parser, Tag, 
 
 /// The files that git tracks, relative to `root`, which must be the top of a
 /// checkout: git is not left to look for one further up.
-fn tracked(root: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn tracked(root: &Path) -> Result<Vec<String>, String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -192,13 +192,13 @@ fn exists(root: &Path, files: &[String], target: &str) -> bool {
     listed && inside.unwrap_or(false)
 }
 
-fn markdown(file: &str) -> bool {
+pub(crate) fn markdown(file: &str) -> bool {
     Path::new(file)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
 }
 
-fn read(root: &Path, file: &str) -> Result<String, String> {
+pub(crate) fn read(root: &Path, file: &str) -> Result<String, String> {
     fs::read_to_string(root.join(file)).map_err(|error| format!("cannot read {file}: {error}"))
 }
 

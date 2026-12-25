@@ -26,7 +26,8 @@ Each item names a file here and repeats every provenance line in it.
 The tests of each source at one commit. They ran on 25 December 2026 with Rust
 1.100 on macOS 27 (arm64), in fresh clones. The authors have switched off the
 ignored ones, most because they take minutes or only measure time. Where no
-number stands, nothing runs by itself.
+number stands, nothing runs by itself. A newer commit gets a part of its own: the
+rows of an older one stay as long as code from it is here.
 
 ### `oddbench-org/clatra` at `8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1`
 
@@ -38,7 +39,9 @@ Commands: `cargo test --workspace --locked --no-fail-fast` and, with Python
 | --- | --- | ---: | ---: | ---: |
 | `crates/cli` | GPL-3.0-only | 95 | 0 | 1 |
 | `crates/core` | Apache-2.0 | 346 | 0 | 3 |
+| `crates/core/src/words` | MIT | - | - | - |
 | `crates/format-ref` | Apache-2.0 | 163 | 0 | 0 |
+| `crates/format-ref/src/words` | MIT | - | - | - |
 | `crates/manifest-sim` | GPL-3.0-only | 14 | 0 | 4 |
 | `crates/storage` | Apache-2.0 | 131 | 0 | 0 |
 | `crates/vfs` | Apache-2.0 | 385 | 0 | 2 |

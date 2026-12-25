@@ -43,6 +43,7 @@ taken.
 cargo fmt --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+cargo xtask borrowed
 cargo xtask licenses
 cargo xtask rules
 cargo xtask scenarios

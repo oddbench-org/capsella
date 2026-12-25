@@ -31,3 +31,15 @@ fn final_job_needs_every_other_job() {
 
     assert_eq!(needs, others);
 }
+
+/// Whoever forgets to run the check on a merge request does not get past it.
+#[test]
+fn records_are_checked_on_every_merge_request() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/ci.yml");
+    let text = std::fs::read_to_string(path).expect("cannot read ci.yml");
+    assert!(text.lines().any(|line| line == "  pull_request:"));
+    // It would make a failed job count as a good one.
+    assert!(!text.contains("continue-on-error"));
+    let step = "      - run: cargo xtask borrowed";
+    assert!(text.lines().any(|line| line == step));
+}
