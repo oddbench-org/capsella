@@ -274,3 +274,27 @@ fn text_of_a_source_takes_no_effect() {
     let line = format!("{commit} {}\n  {COPIED}\n", subject.replace('\r', " "));
     assert_eq!(code, line, "{report:?}");
 }
+
+#[test]
+fn a_renamed_or_deleted_file_is_listed_as_gone() {
+    let sample = Sample::upstream("gone");
+    sample.git(ORIGIN, &["mv", COPIED, "crates/core/src/form.rs"]);
+    let renamed = sample.publish("Rename");
+    sample.git(ORIGIN, &["rm", "--quiet", TAKEN]);
+    let deleted = sample.publish("Delete");
+
+    let report = sample.report();
+    for (commit, subject, file) in [(&renamed, "Rename", COPIED), (&deleted, "Delete", TAKEN)] {
+        let mark = "(gone: if it moved, record its new place under Decisions, \
+                    at the first commit that has it)";
+        let listed = format!("    {commit} {subject}\n      {file} {mark}\n");
+        assert!(report.contains(&listed), "{report}");
+    }
+
+    // The mark is no part of the name in a decision.
+    sample.decide(&format!(
+        "- carried over, `{renamed}`: `{COPIED}`\n  A reason.\n\
+         - not needed, `{deleted}`: `{TAKEN}`\n  A reason.\n"
+    ));
+    assert_eq!(sample.report(), "");
+}
