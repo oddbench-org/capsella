@@ -1,9 +1,302 @@
 //! What the disk for tests keeps, what it loses, and how it fails.
 
+use std::{
+    collections::BTreeSet,
+    io::{self, ErrorKind},
+};
+
 use capsella_disk::{
     Disk,
     testing::{Fault, TestDisk},
 };
+
+fn kind<T: std::fmt::Debug>(result: io::Result<T>) -> ErrorKind {
+    result.unwrap_err().kind()
+}
+
+/// Every operation that a fault can hit. Each would work on [`with_files`].
+type Change = fn(&TestDisk) -> io::Result<()>;
+const CHANGES: [(&str, Change); 10] = [
+    ("create", |disk| disk.create("new", b"1234")),
+    ("create_dir", |disk| disk.create_dir("new")),
+    ("write_at", |disk| disk.write_at("f", 0, b"5678")),
+    ("set_len", |disk| disk.set_len("f", 9)),
+    ("rename", |disk| disk.rename("f", "g")),
+    ("rename_new", |disk| disk.rename_new("f", "new")),
+    ("remove_file", |disk| disk.remove_file("f")),
+    ("sync", |disk| disk.sync("f")),
+    ("sync_dir", |disk| disk.sync_dir("d")),
+    ("lock", |disk| disk.lock("l").map(drop)),
+];
+
+fn with_files() -> TestDisk {
+    fill(TestDisk::new())
+}
+
+fn fill(disk: TestDisk) -> TestDisk {
+    disk.create_dir("d").unwrap();
+    for name in ["f", "g"] {
+        disk.create(name, b"1234").unwrap();
+    }
+    disk
+}
+
+#[test]
+fn new_faults() {
+    let faults = [
+        (Fault::NoSpace, ErrorKind::StorageFull),
+        (Fault::Denied, ErrorKind::PermissionDenied),
+        (Fault::ReadOnly, ErrorKind::ReadOnlyFilesystem),
+        (Fault::Once, ErrorKind::Other),
+        (Fault::PowerLoss, ErrorKind::Other),
+    ];
+    for (fault, expected) in faults {
+        for (name, change) in CHANGES {
+            let disk = with_files();
+            disk.fail_after(1, fault);
+            disk.create("before", b"").unwrap();
+            assert_eq!(kind(change(&disk)), expected, "{fault:?} {name}");
+            assert!(!disk.resume(), "it has happened: {fault:?} {name}");
+        }
+        // One that did not happen is taken back.
+        let disk = with_files();
+        disk.fail_after(1, fault);
+        disk.sync("f").unwrap();
+        assert!(disk.resume());
+        disk.sync("f").unwrap();
+        disk.fail_after(0, fault);
+        disk.fail_read_after(0);
+        disk.restart(1);
+        assert!(!disk.resume(), "a restart does that too: {fault:?}");
+    }
+}
+
+/// What still fails after the operation that a fault has hit.
+#[test]
+fn some_faults_last() {
+    let work_when_full = ["remove_file", "sync", "sync_dir"];
+    for (fault, lasts, work) in [
+        (Fault::Once, false, &[][..]),
+        (Fault::Denied, false, &[]),
+        (Fault::Elsewhere, false, &[]),
+        (Fault::NoSpace, true, &work_when_full),
+        (Fault::ReadOnly, true, &[]),
+    ] {
+        for (name, change) in CHANGES {
+            let disk = with_files();
+            disk.fail_after(0, fault);
+            let hit = disk.create("d/x", b"").map_err(|error| error.kind());
+            assert_eq!(hit.is_ok(), fault == Fault::Elsewhere);
+            // Reading always works.
+            assert_eq!(disk.read("f", 9).unwrap(), b"1234");
+            let later = change(&disk).map_err(|error| error.kind());
+            let fails = lasts && !work.contains(&name);
+            let expected = if fails { hit } else { Ok(()) };
+            assert_eq!(later, expected, "{fault:?} {name}");
+            disk.resume();
+            disk.create_dir("room").unwrap();
+            // A restart ends it too.
+            disk.fail_after(0, fault);
+            let _ = disk.create("d/y", b"");
+            disk.restart(1);
+            disk.create_dir("more room").unwrap();
+        }
+    }
+}
+
+/// Who writes something else has to hear of it.
+#[test]
+fn failed_flush_is_counted() {
+    for fault in [Fault::Once, Fault::NoSpace, Fault::ReadOnly] {
+        let disk = with_files();
+        disk.fail_after(0, fault);
+        disk.sync("f").unwrap_err();
+        assert_eq!(disk.failed_flushes(), 1, "{fault:?}");
+    }
+}
+
+/// It stands for a file that cannot be opened: no flush has failed.
+#[test]
+fn denied_operation_does_nothing() {
+    for (name, change) in CHANGES {
+        let disk = with_files();
+        let (files, flushes) = (disk.files(), disk.failed_flushes());
+        disk.fail_after(0, Fault::Denied);
+        change(&disk).unwrap_err();
+        assert_eq!(disk.files(), files, "{name}");
+        assert_eq!(disk.failed_flushes(), flushes, "{name}");
+    }
+}
+
+/// Paths and contents, as [`TestDisk::files`] gives them.
+type Files = Vec<(String, Vec<u8>)>;
+
+fn files(files: &[(&str, &str)]) -> Files {
+    let file = |(path, content): &(&str, &str)| (path.to_string(), content.as_bytes().to_vec());
+    files.iter().map(file).collect()
+}
+
+/// Everything that a power loss can leave of [`with_files`] and `act`.
+fn outcomes(act: impl Fn(&TestDisk)) -> BTreeSet<Files> {
+    outcomes_on(TestDisk::new, act)
+}
+
+fn outcomes_on(new: fn() -> TestDisk, act: impl Fn(&TestDisk)) -> BTreeSet<Files> {
+    let after = |seed| {
+        let disk = fill(new());
+        disk.settle();
+        act(&disk);
+        disk.restart(seed);
+        disk.files()
+    };
+    (0..2000).map(after).collect()
+}
+
+#[test]
+fn unsynced_data_is_lost() {
+    // The names in a folder, in any order.
+    let two = |disk: &TestDisk| {
+        disk.remove_file("g").unwrap();
+        disk.rename("f", "h").unwrap();
+    };
+    let possible = [
+        files(&[("f", "1234"), ("g", "1234")]),
+        files(&[("f", "1234")]),
+        files(&[("g", "1234"), ("h", "1234")]),
+        files(&[("h", "1234")]),
+    ];
+    assert_eq!(outcomes(two), possible.clone().into());
+    let flushed = outcomes(|disk| {
+        two(disk);
+        disk.sync_dir("").unwrap();
+    });
+    assert_eq!(flushed, possible[3..].iter().cloned().collect());
+
+    // Any part of the new content, over the old one or behind it. In place of the
+    // rest there can be the old content or anything else.
+    let write = |disk: &TestDisk| disk.write_at("f", 2, b"abcd").unwrap();
+    let left = outcomes(write).into_iter().map(|files| files[0].1.clone());
+    let left: BTreeSet<_> = left.collect();
+    let possible: [&[u8]; 8] = [
+        b"1234",
+        b"12abcd",
+        b"12a4",
+        b"1234cd",
+        b"12ab\0d",
+        b"12ab\0\0",
+        b"12ab\xff\xff",
+        b"12\xff\xff",
+    ];
+    for possible in possible {
+        assert!(left.contains(possible), "{possible:?} is not in {left:?}");
+    }
+    for left in left {
+        let mut parts = left.iter().zip(b"12abcd").zip(b"1234\0\0");
+        assert!(parts.all(|((left, new), old)| [*new, *old, 0, 0xff].contains(left)));
+        assert!(left.starts_with(b"12") && left.len() <= 6);
+    }
+    let flushed = outcomes(|disk| {
+        write(disk);
+        disk.sync("f").unwrap();
+    });
+    assert_eq!(flushed, [files(&[("f", "12abcd"), ("g", "1234")])].into());
+}
+
+/// Each leaves something that is not flushed.
+type Unsynced = fn(&TestDisk);
+const UNSYNCED: [(&str, Unsynced); 5] = [
+    ("write_at", |disk| disk.write_at("f", 0, b"abcd").unwrap()),
+    ("set_len", |disk| disk.set_len("f", 1).unwrap()),
+    ("create", |disk| disk.create("new", b"").unwrap()),
+    ("rename", |disk| disk.rename("f", "g").unwrap()),
+    ("remove_file", |disk| disk.remove_file("g").unwrap()),
+];
+
+/// While a flush runs, any part is there already, and any part is not.
+#[test]
+fn power_loss_can_hit_a_flush() {
+    for (name, act) in UNSYNCED {
+        let during = outcomes(|disk| {
+            act(disk);
+            disk.fail_after(0, Fault::PowerLoss);
+            disk.sync("f").or(disk.sync_dir("")).unwrap_err();
+            assert_eq!(disk.failed_flushes(), 0, "the drive has not refused it");
+        });
+        assert_eq!(during, outcomes(act), "{name}");
+    }
+}
+
+/// What was only written when a flush failed can be lost or not, whatever is flushed
+/// after that. Only the count tells.
+#[test]
+fn failed_flush_leaves_a_doubt_for_good() {
+    for (name, act) in UNSYNCED {
+        for fault in [Fault::Once, Fault::Elsewhere] {
+            let left = outcomes(|disk| {
+                act(disk);
+                let before = disk.failed_flushes();
+                disk.fail_after(0, fault);
+                let hit = disk.sync_dir("d");
+                assert_eq!(hit.is_ok(), fault == Fault::Elsewhere);
+                assert_eq!(disk.failed_flushes(), before + 1);
+                for file in ["f", "g", "new"] {
+                    let _ = disk.sync(file);
+                }
+                disk.sync_dir("").unwrap();
+                assert_eq!(disk.failed_flushes(), before + 1);
+            });
+            assert_eq!(left, outcomes(act), "{name} {fault:?}");
+            assert!(left.len() > 1);
+        }
+        // Only a test can end the doubt.
+        let settled = outcomes(|disk| {
+            act(disk);
+            disk.fail_after(0, Fault::Elsewhere);
+            disk.sync_dir("").unwrap();
+            disk.settle();
+        });
+        assert_eq!(settled.len(), 1, "{name}");
+    }
+}
+
+/// What is done after the failure is safe with the next flush, whatever becomes of
+/// what was done before it.
+#[test]
+fn after_a_failed_flush_new_data_is_safe() {
+    let left = outcomes(|disk| {
+        disk.set_len("f", 1).unwrap();
+        disk.create("new", b"").unwrap();
+        disk.fail_after(0, Fault::Once);
+        disk.sync("f").unwrap_err();
+        disk.write_at("f", 0, b"abcd").unwrap();
+        disk.sync("f").unwrap();
+        disk.rename("f", "g").unwrap();
+        disk.sync_dir("").unwrap();
+    });
+    let new = files(&[("g", "abcd"), ("new", "")]);
+    assert_eq!(left, [new[..1].to_vec(), new].into());
+}
+
+/// No disk that ignores case can hold both, whichever change is lost.
+#[test]
+fn power_loss_leaves_no_name_twice() {
+    let left = outcomes_on(TestDisk::ignoring_case, |disk| {
+        disk.remove_file("g").unwrap();
+        disk.fail_after(0, Fault::Elsewhere);
+        disk.create("G", b"new").unwrap();
+        disk.sync("G").unwrap();
+        disk.sync_dir("").unwrap();
+    });
+    assert_eq!(left, [files(&[("G", "new"), ("f", "1234")])].into());
+    let left = outcomes_on(TestDisk::ignoring_case, |disk| {
+        disk.remove_file("g").unwrap();
+        disk.create("G", b"new").unwrap();
+        disk.fail_after(0, Fault::Elsewhere);
+        disk.remove_file("g").unwrap();
+        disk.sync_dir("").unwrap();
+    });
+    assert_eq!(left, [files(&[("f", "1234")])].into());
+}
 
 // From oddbench-org/clatra crates/storage/src/testing.rs#L1-L971 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.
 /// What is left of files that were flushed and only written, over many power
@@ -38,7 +331,7 @@ fn data_is_safe_only_after_a_flush() {
         disk.sync("flushed").unwrap_err();
         disk.sync("written").unwrap();
     });
-    assert_eq!(left_after, [64, 0]);
+    assert!(left_after[0] == 64 && left_after[1] < 64, "{left_after:?}");
 }
 
 #[test]
@@ -51,7 +344,7 @@ fn flush_beside_can_only_do_harm() {
         other.sync_dir("").unwrap_err();
         disk.sync("written").unwrap();
     });
-    assert_eq!(left_after, [64, 0]);
+    assert!(left_after[0] == 64 && left_after[1] < 64, "{left_after:?}");
     let left_after = left(|disk| {
         let other = disk.beside();
         let before = disk.failed_flushes();
@@ -60,7 +353,7 @@ fn flush_beside_can_only_do_harm() {
         assert_eq!(disk.failed_flushes(), before + 1);
         disk.sync("written").unwrap();
     });
-    assert_eq!(left_after, [64, 0]);
+    assert!(left_after[0] == 64 && left_after[1] < 64, "{left_after:?}");
     // What is written after that is safe with the next flush.
     let left_after = left(|disk| {
         let other = disk.beside();
