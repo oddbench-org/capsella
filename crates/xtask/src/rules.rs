@@ -18,7 +18,8 @@
 //!   that is run;
 //! - code taken from another folder with `#[path]` or `include!`;
 //! - what a build script downloads or compiles by itself;
-//! - `testing` asked for on the command line of a release build.
+//! - `testing` asked for on the command line of a release build;
+//! - GPL code that was copied in, or that a `license` field does not name.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
@@ -28,6 +29,8 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use serde_json::Value;
+
+use crate::licenses::GPL_CRATES;
 
 /// The crates that keys or records pass through.
 const OFFLINE: [&str; 6] = [
@@ -75,6 +78,14 @@ fn sync_or_provider(node: &Node) -> bool {
     node.name == "capsella-sync" || folders.any(|f| f.ends_with("crates/providers"))
 }
 
+/// Whether the license leaves no way around GPL. One that names GPL inside
+/// brackets counts as such, whatever the rest of it says.
+fn only_gpl(license: &str) -> bool {
+    let choices = license.replace('/', " OR ");
+    let mut choices = choices.split(" OR ");
+    license.contains("GPL") && (license.contains('(') || choices.all(|c| c.contains("GPL")))
+}
+
 const RULES: &[Rule] = &[
     Rule {
         applies: offline,
@@ -96,6 +107,11 @@ const RULES: &[Rule] = &[
         forbids: |_| true,
         broken: "names must have no dependencies",
     },
+    Rule {
+        applies: |from| !GPL_CRATES.contains(&from.name),
+        forbids: |to| to.license.is_none_or(only_gpl),
+        broken: "a library must not take code under GPL, or without a named license",
+    },
 ];
 
 /// A crate as the rules see it.
@@ -106,6 +122,7 @@ struct Node<'a> {
     member: bool,
     /// Taken from a path, not from a registry or git.
     local: bool,
+    license: Option<&'a str>,
     /// The ids of its normal and build dependencies.
     deps: Vec<&'a str>,
 }
@@ -153,6 +170,7 @@ fn crates(metadata: &Value) -> Result<Crates<'_>, String> {
             folder: manifest.parent().ok_or("a manifest is in no folder")?,
             member: members.contains(&package["id"]),
             local: package["source"].is_null(),
+            license: package["license"].as_str(),
             deps: Vec::new(),
         };
         crates.insert(text(package, "id")?, node);
