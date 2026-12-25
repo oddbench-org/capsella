@@ -147,3 +147,99 @@ fn file_without_record_fails() {
     sample.list(&[]);
     sample.fails(&["crates/format/src/cbor.rs:1: not in BORROWED.md: // From oddbench-org/clatra"]);
 }
+
+/// Only a comment is a record, and a script has comments of its own kind.
+#[test]
+fn only_a_comment_is_a_provenance_line() {
+    let sample = Sample::new("comment");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let texts = format!("const A: &str = \"\n{line}\n\";\nconst B: &str = r#\"\n{line}\n\"#;\n");
+    sample.write("capsella/crates/format/tests/texts.rs", &texts);
+    sample.git("capsella", &["add", "--all"]);
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    let script = format!("#!/bin/sh\n{}\n", line.replace("//", "#"));
+    sample.write("capsella/run.sh", &script);
+    sample.git("capsella", &["add", "--all"]);
+    sample.fails(&["run.sh:2: not in BORROWED.md: # From oddbench-org/clatra"]);
+}
+
+/// A line that is almost right would otherwise hide what is borrowed.
+#[test]
+fn misspelled_provenance_line_is_reported() {
+    let sample = Sample::new("misspelled");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let hash = "8d57c5c6585958989fffb759b589395dbf51f9bd";
+    let long = format!("{hash}8d57c5c6585958989fffb759");
+    let wrong = [
+        line.replace("// From", "//From"),
+        line.replace("// From", "/// From"),
+        line.replace("// From", "// from"),
+        line.replace("// From", "// Form"),
+        line.replace("// From ", "// "),
+        line.replace("oddbench-org/", ""),
+        line.replace("#L3-L5", ""),
+        line.replace("#L3-L5", "#L3"),
+        line.replace(" at ", " @ "),
+        line.trim_end_matches('.').to_string(),
+        line.replace(", Apache-2.0", ""),
+        format!("/* {} */", line.trim_start_matches("// ")),
+        line.replace("oddbench-org/", "https://github.com/oddbench-org/"),
+        "// From https://github.com/oddbench-org/clatra/blob/main/cbor.rs".to_string(),
+        format!("// Source: https://github.com/oddbench-org/clatra/blob/{long}/cbor.rs#L1-L229"),
+        format!("// From clatra crates/core/src/cbor.rs at {long}, Apache-2.0."),
+        format!("// From RustCrypto/AEADs chacha20poly1305/src/lib.rs at {hash}, MIT."),
+    ];
+    let fine = [
+        "// The order comes from clatra.",
+        "// See https://github.com/oddbench-org/clatra for the reason.",
+        "// Kept until oddbench-org/capsella has a release.",
+        "// The order is from RFC 8949, section 4.2.1.",
+        "const TEXT: &str = \"// From oddbench-org/clatra\";",
+    ];
+    let text = [&wrong[..], &fine.map(String::from)[..]]
+        .concat()
+        .join("\n");
+    sample.write("capsella/crates/format/src/wrong.rs", &text);
+    sample.git("capsella", &["add", "--all"]);
+
+    let (code, errors) = sample.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for (at, line) in wrong.iter().enumerate() {
+        let place = format!(
+            "wrong.rs:{}: names a source, but not as in AGENTS.md",
+            at + 1
+        );
+        assert!(errors.contains(&place), "{line}: {errors}");
+    }
+    let found = errors.matches("wrong.rs:").count();
+    assert_eq!(found, wrong.len(), "{errors}");
+}
+
+/// In other files a comment begins with a word such as `#`. A command or a
+/// setting may name a source.
+#[test]
+fn only_comments_count_in_other_files() {
+    let sample = Sample::new("other-files");
+    sample.write(
+        "capsella/sources.yml",
+        "repository: oddbench-org/clatra\nrun: gh api \"repos/oddbench-org/clatra/commits\"\n\
+         url: https://github.com/oddbench-org/clatra\n",
+    );
+    sample.git("capsella", &["add", "--all"]);
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    let wrong = [
+        "#From oddbench-org/clatra a.sh",
+        "set -eu # from oddbench-org/clatra a.sh",
+        "  // From oddbench-org/clatra a.ts",
+        "/* From oddbench-org/clatra a.css */",
+        "<!-- From oddbench-org/clatra a.html -->",
+    ];
+    sample.write("capsella/other.txt", &wrong.join("\n"));
+    sample.git("capsella", &["add", "--all"]);
+    for number in 1..=wrong.len() {
+        sample.fails(&[&format!("other.txt:{number}: names a source, but not as")]);
+    }
+}
