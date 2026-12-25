@@ -1672,3 +1672,70 @@ device. A new version of the program raises it. It cannot be lowered.
   device. There can be three wrong numbers in a row. Once a week we read the
   files in the storage again. Softer values would stop protecting.
 - **There is no telemetry:** the app does not collect or send statistics.
+
+## What we take from other projects
+
+Hikae, Clatra and Kamori go on changing, so the table shows where to look, not
+what to copy. What is copied and what is written anew is recorded in
+`BORROWED.md`. For example, on the evening of 23 December 2026 version and
+conflict rules appeared in Hikae (`6ac3456`), and members and unlock methods in
+the Clatra core (`e956e28`). The Kamori code was looked through at `b66f974`.
+
+Everything that goes into the libraries is under Apache 2.0 in its sources,
+except `keys` from clatra, see the table. The BIP-39 word list and the SecLists
+list of common passwords are under MIT. Their notices are copied together with
+them.
+
+| What | Where to look | Where to | What we change |
+| --- | --- | --- | --- |
+| Secret types, encryption, HKDF | clatra `core`: `types`, `aead`, `keys` | `crypto` | Key purpose labels; we write key derivation anew |
+| Signature with two algorithms | clatra `core/header` | `crypto` | Separate from the code of the file header |
+| Passing a key through X-Wing | clatra `core/identity` | `crypto` | Labels |
+| Canonical CBOR | clatra `core/cbor` | `format` | Add maps, limits on length and nesting, a separate error for a newer format |
+| Access file, members, roles, join requests | clatra `core/people`: `form`, `ring`, `request` | `format` | Devices inside a member, our own rules of key change |
+| Unlock methods | clatra `core/people/ways` | `format` | Add YubiKey and pairs of secrets |
+| Log: header, sizes, chain, order of checks | hikae `crypto/entry`, `wire`, `proto/entry.proto` | `format` | CBOR instead of protobuf, HKDF and SHA-256 instead of BLAKE3, our own operations. From `wire` we take only `limits`; `wire/entry` and `proto` are read, not copied |
+| Versions, conflicts, deletions | hikae `model`: `versions`, `state`, `log`; tests in `sim` | `model` | Entry fields instead of files. We take `log` with changes; `versions` and `state` are read, not copied: we write them anew |
+| Detection of hidden records | kamori-crypto `v2/log` | `model`, `store` | Rules and test scenarios |
+| Attachments: blocks, size padding | clatra `core`: `blocks`, `entry`, `file` | `format` | Separate from the directory tree |
+| Writing to disk without loss on a failure, a test disk | clatra `storage`: `disk`, `journal`, `log`, `testing` | `disk`, `store` | Remove the directory tree. `journal` is not needed: our files are written as a whole |
+| Rollback memory | clatra `core/memory`, `vfs/state` | `store` | Logs instead of files |
+| 24 words, rules of password strength | kamori-crypto `v2/words`, `password_policy` | `crypto` | The words encode the sheet secret, not the master key |
+| Fingerprints as words and a link | clatra `core/fingerprint` | `crypto` | Labels |
+| QR in the terminal, the OS keystore | clatra `cli`: `qr`, `keys` (GPL-3.0) | `cli`, `platform` | Add biometrics. The owner of the code has allowed the release of only `keys.rs` under Apache 2.0: the `platform` library needs it. `qr` stays under GPL and goes only into `cli` |
+| Fuzzing, the vector check in Python, cargo-deny bans | hikae `fuzz`; clatra `tools`, `deny.toml` | `fuzz`, `tools` | For the new format. What comes from clatra here is under GPL: it is read, not copied, and we write it anew |
+| Which access changes count and who has which role | clatra `format-ref/rules` | `format` | One member with several devices |
+
+### Borrowing rules
+
+1. **Check that it is current.** Before a module is carried over, the source is
+   updated. We look at what has changed since the last check, which bugs were
+   fixed and what is in open branches.
+2. **Run the tests of the source** on this fresh commit.
+3. **Decide:** take, take with changes or write anew. The decision and the
+   reason are recorded in `BORROWED.md`.
+4. **Compare with our specification** and our vectors, not with the behavior of
+   the source.
+5. **Copy and changes separately:** the first commit holds an exact copy, the
+   changes come next.
+6. At the start of a copied file or above a taken piece stands a line:
+   repository, path, line numbers, full commit hash, license.
+7. Once a week and before each release CI shows what has changed in the sources.
+   What is needed is carried over. About what is not needed it is recorded why
+   it was not taken. A security fix is carried over before any other change in
+   that crate.
+8. A bug found by us is fixed in the source too.
+9. The `crypto` crate does not know about entries and site passwords. It will
+   become the basis of the shared core.
+10. Code under GPL does not get into the libraries under Apache 2.0.
+
+### What we do not carry over
+
+- **A signature of every vault entry:** that is about 3.2 MiB per 1000 entries.
+  A batch of edits and a snapshot are signed.
+- **The password change from Clatra:** here the procedure is our own, see the
+  section "Access change".
+- **The recovery scheme of Kamori:** Capsella has its own, see the section
+  "Recovery".
+- **The interfaces of Kamori:** Capsella has its own, see the section "Platforms
+  and autofill".
