@@ -30,13 +30,19 @@ impl Probe {
         }
     }
 
-    /// Writes a crate; `rest` is what follows the `[package]` table.
+    /// Writes a crate; `rest` is what follows the `[package]` table. It is
+    /// under Apache-2.0 unless `rest` starts with a license of its own.
     fn package(&self, path: &str, name: &str, rest: &str) {
         let path = self.folder.join(path);
         fs::create_dir_all(path.join("src")).expect("cannot create a folder");
+        let license = if rest.starts_with("license") {
+            ""
+        } else {
+            "license = \"Apache-2.0\"\n"
+        };
         let manifest = format!(
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\
-             edition = \"2024\"\n{rest}"
+             edition = \"2024\"\n{license}{rest}"
         );
         fs::write(path.join("Cargo.toml"), manifest).expect("cannot write a manifest");
         fs::write(path.join("src/lib.rs"), "").expect("cannot write a source");
@@ -518,4 +524,98 @@ fn less_obvious_network_crates_are_known() {
         let expected = format!("capsella-vault -> {name}: a network crate");
         assert!(errors.contains(&expected), "{name}: {errors}");
     }
+}
+
+/// The `testing` features of the members are for tests, so no release has them.
+#[test]
+fn testing_is_not_released() {
+    let feature = "[features]\ntesting = []\n";
+    let disk = r#"path = "../disk""#;
+    let asks = format!(r#"capsella-disk = {{ {disk}, features = ["testing"] }}"#);
+    let plain = format!("capsella-disk = {{ {disk} }}");
+    let mut probe = Probe::new("testing");
+    probe.member("disk", feature);
+    probe.member("sync", &format!("[dependencies]\n{asks}\n"));
+    probe.member("store", &format!("[build-dependencies]\n{asks}\n"));
+    let own = "[features]\ndefault = [\"testing\"]\ntesting = []\n";
+    probe.member("model", own);
+    let renamed = format!(r#"disk = {{ package = "capsella-disk", {disk}, optional = true }}"#);
+    let weak = "[features]\nfast = [\"disk?/testing\"]";
+    probe.member("format", &format!("[dependencies]\n{renamed}\n{weak}\n"));
+    let forward = "[features]\ndefault = [\"capsella-disk/testing\"]";
+    probe.member("vault", &format!("[dependencies]\n{plain}\n{forward}\n"));
+
+    let (code, errors) = probe.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for expected in [
+        "capsella-sync -> capsella-disk: a dependency turns on `testing`",
+        "capsella-store -> capsella-disk: a dependency turns on `testing`",
+        "capsella-model: feature `default` turns on `capsella-model/testing`",
+        "capsella-format: feature `fast` turns on `capsella-disk/testing`",
+        "capsella-vault: feature `default` turns on `capsella-disk/testing`",
+    ] {
+        assert!(errors.contains(expected), "{expected}: {errors}");
+    }
+
+    // Tests may ask for it, `testing` may pass it on, and the feature of
+    // another crate is not ours.
+    let mut probe = Probe::new("testing-in-tests");
+    probe.package("outside/other", "other", feature);
+    probe.member("disk", feature);
+    let other = r#"other = { path = "../../../outside/other", features = ["testing"] }"#;
+    let forward = "[features]\ntesting = [\"capsella-disk/testing\"]\n\
+                   extra = [\"other/testing\"]";
+    let manifest = format!("[dependencies]\n{plain}\n{other}\n{forward}\n");
+    probe.member("vault", &format!("{manifest}[dev-dependencies]\n{asks}\n"));
+    let (code, errors) = probe.run();
+    assert_eq!(code, Some(0), "{errors}");
+}
+
+/// A library under Apache-2.0 takes no code that is under GPL only.
+#[test]
+fn libraries_do_not_take_gpl() {
+    let gpl = |name: &str| format!(r#"{name} = {{ path = "../../../outside/{name}" }}"#);
+    let mut probe = Probe::new("gpl");
+    for (name, license) in [
+        ("plain", "license = \"GPL-3.0-only\""),
+        ("later", "license = \"LGPL-2.1-or-later\""),
+        ("both", "license = \"(MIT OR Apache-2.0) AND GPL-2.0\""),
+        ("silent", "license-file = \"src/lib.rs\""),
+        (
+            "choice",
+            "license = \"MIT OR Apache-2.0 OR LGPL-2.1-or-later\"",
+        ),
+        ("slash", "license = \"MIT/GPL-2.0\""),
+    ] {
+        probe.package(&format!("outside/{name}"), name, &format!("{license}\n"));
+    }
+    let all = ["plain", "later", "both", "silent", "choice", "slash"].map(gpl);
+    probe.member("vault", &format!("[dependencies]\n{}\n", all.join("\n")));
+    let app = format!(
+        "license = \"GPL-3.0-only\"\n[dependencies]\n{}\n",
+        gpl("plain")
+    );
+    probe.member("cli", &app);
+    probe.member("xtask", &app);
+    let cli = r#"capsella-cli = { path = "../cli" }"#;
+    probe.member("exchange", &format!("[dependencies]\n{cli}\n"));
+    probe.member("model", &format!("[dev-dependencies]\n{}\n", gpl("plain")));
+
+    let (code, errors) = probe.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    let broken = "a library must not take code under GPL, or without a named license";
+    for path in [
+        "capsella-vault -> plain",
+        "capsella-vault -> later",
+        "capsella-vault -> both",
+        "capsella-vault -> silent",
+        "capsella-exchange -> capsella-cli",
+    ] {
+        let expected = format!("{path}: {broken}");
+        assert!(errors.contains(&expected), "{path}: {errors}");
+    }
+    let found = errors.matches(broken).count();
+    assert_eq!(found, 5, "{errors}");
 }
