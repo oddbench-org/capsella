@@ -6,7 +6,10 @@
 //! - a test is a function under `#[test]` or `#[<path>::test]`;
 //! - `cfg` and `cfg_attr` are not evaluated, so a test that they leave out or
 //!   ignore counts as one that runs;
-//! - so does a test in a file that no target compiles;
+//! - so does a test that `cargo test` does not run: in a file that no target
+//!   compiles, in `examples/` or `benches/`, or in a macro;
+//! - every folder named `target` under `crates/` is skipped, even a source
+//!   module;
 //! - in the document a `###` line is a scenario even inside a fenced block.
 
 use std::collections::BTreeMap;
