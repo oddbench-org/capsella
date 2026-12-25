@@ -195,3 +195,47 @@ fn a_file_among_the_crate_folders_is_no_crate() {
 
     assert_eq!(code, Some(0), "{errors}");
 }
+
+/// The crates that stay offline reach no network crate, however they ask for it.
+#[test]
+fn keys_and_network_stay_apart() {
+    let tokio = r#"tokio = { path = "../../../outside/tokio" }"#;
+    let mut probe = Probe::new("network");
+    probe.package("outside/tokio", "tokio", "");
+    let through = |to| format!("[dependencies]\n{to} = {{ path = \"../{to}\" }}\n");
+    probe.package("outside/inner", "inner", &through("tokio"));
+    probe.package("outside/helper", "helper", &through("inner"));
+    probe.member("crypto", &format!("[dependencies]\n{tokio}\n"));
+    let optional = r#"tokio = { path = "../../../outside/tokio", optional = true }"#;
+    probe.member("format", &format!("[dependencies]\n{optional}\n"));
+    let windows = "[target.'cfg(windows)'.dependencies]";
+    probe.member("model", &format!("{windows}\n{tokio}\n"));
+    probe.member("store", &format!("[build-dependencies]\n{tokio}\n"));
+    let indirect = r#"helper = { path = "../../../outside/helper" }"#;
+    probe.member("vault", &format!("[dependencies]\n{indirect}\n"));
+    let renamed = r#"net = { package = "tokio", path = "../../../outside/tokio" }"#;
+    probe.member("exchange", &format!("[dependencies]\n{renamed}\n"));
+    probe.member("sync", &format!("[dependencies]\n{tokio}\n"));
+
+    let (code, errors) = probe.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for path in [
+        "capsella-crypto -> tokio",
+        "capsella-format -> tokio",
+        "capsella-model -> tokio",
+        "capsella-store -> tokio",
+        "capsella-vault -> helper -> inner -> tokio",
+        "capsella-exchange -> tokio",
+    ] {
+        let expected = format!("{path}: a network crate in a crate that stays offline");
+        assert!(errors.contains(&expected), "{path}: {errors}");
+    }
+    assert!(!errors.contains("capsella-sync"), "{errors}");
+
+    let mut probe = Probe::new("network-in-tests");
+    probe.package("outside/tokio", "tokio", "");
+    probe.member("vault", &format!("[dev-dependencies]\n{tokio}\n"));
+    let (code, errors) = probe.run();
+    assert_eq!(code, Some(0), "{errors}");
+}
