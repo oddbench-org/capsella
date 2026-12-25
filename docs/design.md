@@ -1023,3 +1023,105 @@ The owner manages the access to the storage, its trash and old versions of
 files. The app does not interfere with other services and gives no advice about
 them. This does not open the vault: a removed device will not read new entries,
 and the files it has erased will be put back by the others.
+
+### Storage interface
+
+All storage is connected through one narrow interface. A storage knows nothing
+about the vault and the keys, and the rest of the code does not know which
+storage is connected.
+
+```
+pub trait Provider: Send + Sync {
+    /// What this storage can do, see the "Properties" table.
+    fn facts(&self) -> &Facts;
+
+    /// Names and sizes of the files of a folder, in pages. `next` continues
+    /// from the place where the previous page ended.
+    async fn list(&self, dir: Dir, next: Option<Next>) -> Result<Page, Failure>;
+
+    /// A whole file. If it is longer than `limit`, the download is aborted.
+    async fn get(&self, name: &Name, limit: u64) -> Result<Vec<u8>, Failure>;
+
+    /// A part of a file. Needed only by attachments.
+    async fn get_part(&self, name: &Name, from: u64, len: u64) -> Result<Vec<u8>, Failure>;
+
+    /// Puts a file. Under its name it appears only as a whole. Where the
+    /// service does not promise this, the storage writes under a temporary
+    /// name and renames by itself. A repeat is safe: one name always means
+    /// the same bytes.
+    async fn put(&self, name: &Name, body: Body<'_>) -> Result<Stored, Failure>;
+
+    /// Deletes a file. If it is already gone, that is success.
+    async fn remove(&self, name: &Name) -> Result<(), Failure>;
+
+    /// Waits for changes after the mark `since` no longer than `limit`.
+    /// Without a mark it returns the current one at once: it is taken before
+    /// `list`, so as to miss nothing. One that cannot wait says so in `facts`.
+    /// `limit` is a request: the service may answer later and ask for a pause.
+    async fn wait(&self, since: Option<Mark>, limit: Duration) -> Result<Waited, Failure>;
+}
+```
+
+This is a sketch. The exact types will be defined in subproject 1. A `Name` is
+created only from the names of our format, so a storage cannot go outside its
+folder. There is deliberately no renaming, replacement or conditional write in
+the interface: servers behave differently here, and some WebDAV servers [accept
+a condition and do not honor
+it](https://github.com/apache/opendal/blob/main/core/services/webdav/src/docs.md).
+
+**Properties.** The differences between storage are described by data, not by
+checks like "if this is Dropbox":
+
+| Property | What it affects |
+| --- | --- |
+| When a file is visible to others: right after the answer or unknown when | Whether to write "sent" or "written to the folder"; when to delete the previous unlock methods |
+| Whether a new file is visible in the list at once | Whether the access change marker works |
+| How often it can be asked and how many requests to send at once | The default check frequency |
+| Whether it reports changes by itself | Whether to wait for a message or check by a timer |
+| Which hash it reports | Confirming a sending without downloading again |
+| The largest file | The limit for attachments |
+| Whether it gives the list of the whole vault in one request | How many requests each check takes |
+
+The app does not take the declared properties on trust. On connection it puts a
+probe file, lists, reads and deletes it.
+
+**Errors.** A storage translates any answer of its own into one of these kinds:
+no connection, wait this long, sign-in expired, no permission, no space, no such
+file, file too long, the wrong server, storage unavailable, other (with the text
+from the service). The reaction to each kind is one for all storage. "The wrong
+server" means that its key or certificate has changed: the exchange stops and
+does not repeat by itself. "Storage unavailable" means that a drive is not
+connected or there is no vault folder: the app puts nothing back there and
+deletes nothing.
+
+**The common layer.** Repeats with a growing pause and a limit on their number,
+a limit on simultaneous requests, timeouts, OAuth sign-in with PKCE, keeping of
+access keys and checking of the file list are written once. A storage only
+translates the actions of the interface into requests of its service. Storage
+passwords and keys are in the OS keystore and are tied to the server address, so
+that a substituted address does not send them to a foreign server; they are read
+by the sync process, the QR code screen after the owner's confirmation, and on
+iPhone the autofill module too. If there is no keystore, they are in an
+owner-only file, and the app warns.
+
+**How to add a new storage:**
+
+1. Implement `Provider` as a separate crate in `providers/`.
+2. Describe it: name, connection fields, sign-in method, supported OSes. The
+   form in the app and the command in the command line are built from this
+   description.
+3. Pass the common test suite.
+4. Add a line to the registry. Nothing else in the program changes.
+
+The interface can also be implemented in Swift or Kotlin through UniFFI. This is
+needed for iCloud Drive and, possibly, the Proton SDK.
+
+**What we use.** The [Apache OpenDAL](https://github.com/apache/opendal) library
+already handles S3, B2, WebDAV, Dropbox and most of the expansion list. It works
+behind our interface and only in sync. The price: more than a hundred crates and
+incompatible changes in almost every 0.x version, so the version is pinned. If
+it does not fit some service, we write our own code for it. We write the local
+folder and SFTP ourselves, SFTP on top of the russh library. Over SFTP, OpenDAL
+writes straight into the final file, and a broken connection can spoil it, and
+it looks for the server key in the system known_hosts file, which a phone does
+not have.
