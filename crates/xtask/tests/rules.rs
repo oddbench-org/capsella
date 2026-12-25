@@ -30,13 +30,19 @@ impl Probe {
         }
     }
 
-    /// Writes a crate; `rest` is what follows the `[package]` table.
+    /// Writes a crate; `rest` is what follows the `[package]` table. It is
+    /// under Apache-2.0 unless `rest` starts with a license of its own.
     fn package(&self, path: &str, name: &str, rest: &str) {
         let path = self.folder.join(path);
         fs::create_dir_all(path.join("src")).expect("cannot create a folder");
+        let license = if rest.starts_with("license") {
+            ""
+        } else {
+            "license = \"Apache-2.0\"\n"
+        };
         let manifest = format!(
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\
-             edition = \"2024\"\n{rest}"
+             edition = \"2024\"\n{license}{rest}"
         );
         fs::write(path.join("Cargo.toml"), manifest).expect("cannot write a manifest");
         fs::write(path.join("src/lib.rs"), "").expect("cannot write a source");
@@ -564,4 +570,52 @@ fn testing_is_not_released() {
     probe.member("vault", &format!("{manifest}[dev-dependencies]\n{asks}\n"));
     let (code, errors) = probe.run();
     assert_eq!(code, Some(0), "{errors}");
+}
+
+/// A library under Apache-2.0 takes no code that is under GPL only.
+#[test]
+fn libraries_do_not_take_gpl() {
+    let gpl = |name: &str| format!(r#"{name} = {{ path = "../../../outside/{name}" }}"#);
+    let mut probe = Probe::new("gpl");
+    for (name, license) in [
+        ("plain", "license = \"GPL-3.0-only\""),
+        ("later", "license = \"LGPL-2.1-or-later\""),
+        ("both", "license = \"(MIT OR Apache-2.0) AND GPL-2.0\""),
+        ("silent", "license-file = \"src/lib.rs\""),
+        (
+            "choice",
+            "license = \"MIT OR Apache-2.0 OR LGPL-2.1-or-later\"",
+        ),
+        ("slash", "license = \"MIT/GPL-2.0\""),
+    ] {
+        probe.package(&format!("outside/{name}"), name, &format!("{license}\n"));
+    }
+    let all = ["plain", "later", "both", "silent", "choice", "slash"].map(gpl);
+    probe.member("vault", &format!("[dependencies]\n{}\n", all.join("\n")));
+    let app = format!(
+        "license = \"GPL-3.0-only\"\n[dependencies]\n{}\n",
+        gpl("plain")
+    );
+    probe.member("cli", &app);
+    probe.member("xtask", &app);
+    let cli = r#"capsella-cli = { path = "../cli" }"#;
+    probe.member("exchange", &format!("[dependencies]\n{cli}\n"));
+    probe.member("model", &format!("[dev-dependencies]\n{}\n", gpl("plain")));
+
+    let (code, errors) = probe.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    let broken = "a library must not take code under GPL, or without a named license";
+    for path in [
+        "capsella-vault -> plain",
+        "capsella-vault -> later",
+        "capsella-vault -> both",
+        "capsella-vault -> silent",
+        "capsella-exchange -> capsella-cli",
+    ] {
+        let expected = format!("{path}: {broken}");
+        assert!(errors.contains(&expected), "{path}: {errors}");
+    }
+    let found = errors.matches(broken).count();
+    assert_eq!(found, 5, "{errors}");
 }
