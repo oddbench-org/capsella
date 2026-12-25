@@ -218,3 +218,16 @@ fn destinations_are_read_as_written_in_markdown() {
     assert_eq!(code, Some(1), "{errors}");
     assert_eq!(errors.matches("dead link").count(), 1, "{errors}");
 }
+
+#[test]
+fn leading_slash_means_the_root() {
+    let text = "[t](/top.md) [e](/my%20file.md)\n[x](/a.md)\n";
+    let files = [("sub/a.md", text), ("top.md", ""), ("my file.md", "")];
+    let tree = Tree::new("slash", &files);
+
+    let (code, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("sub/a.md:2: dead link `/a.md`"), "{errors}");
+    assert_eq!(errors.matches("dead link").count(), 1, "{errors}");
+}
