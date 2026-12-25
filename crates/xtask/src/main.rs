@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 mod licenses;
 mod links;
+mod rules;
 mod scenarios;
 
 /// One `cargo xtask` command.
@@ -18,6 +19,10 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "licenses",
         run: licenses::run,
+    },
+    Command {
+        name: "rules",
+        run: rules::run,
     },
     Command {
         name: "scenarios",
