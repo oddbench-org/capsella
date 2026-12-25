@@ -218,3 +218,15 @@ has at that commit. Whether code is here is said only in `In this repository`.
 - anew, for `format`: `oddbench-org/clatra crates/format-ref/src/rules.rs#L1-L925 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0`
   The rules are Capsella's, with several devices to a member. Following the
   specification sentence by sentence is the model.
+
+### More sources
+
+- anew, for `protocol-sim`: `oddbench-org/clatra crates/manifest-sim/src/sync.rs#L1-L102 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, GPL-3.0-only`
+  The model of a cloud folder must also delay, reorder and drop files. The
+  license allows no copy in a library.
+- with changes, for `folder`: `oddbench-org/clatra crates/storage/src/layout.rs#L317-L410 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0`
+  The names that programs for cloud folders give to their own files, to files on
+  the way and to doubled folders are needed. Numbered copies must be known too.
+- anew, for `crypto`: `oddbench-org/clatra vectors/v1/header.json#L1-L233 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, GPL-3.0-only`
+  The license allows no copy in a library. That a signature stays the same
+  through a change is tested with a fixed key and message.
