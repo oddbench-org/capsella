@@ -142,11 +142,6 @@ fn parse(text: &str) -> Document {
                     heading.push_str(&text);
                 }
             }
-            Event::SoftBreak | Event::HardBreak => {
-                if let Some(heading) = &mut heading {
-                    heading.push(' ');
-                }
-            }
             _ => {}
         }
     }
