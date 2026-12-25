@@ -1,5 +1,15 @@
 // From oddbench-org/clatra crates/storage/src/disk.rs#L1-L704 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.
 //! The disk of the operating system.
+//!
+//! Others can write in a shared folder too, so a symbolic link is refused in every
+//! part of a path below the root. The root itself may be one. On Unix a file that
+//! is swapped for a link or a pipe after the look at its name is refused as well.
+//!
+//! What a swap at that moment can still do, because every path is looked up anew:
+//! - a folder on the way becomes a link, and any operation works on what has the
+//!   same name in another folder;
+//! - the folder itself becomes one, and `list` gives the names in another folder;
+//! - on Windows a file becomes one too, and is read or written elsewhere.
 
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
@@ -16,8 +26,7 @@ use crate::{Disk, Lock, NodeKind, components, too_large};
 /// A directory of the operating system.
 ///
 /// Whoever can write to the synced folder may put a symbolic link there, so
-/// links below the root are not followed. This does not protect against a
-/// program on this device that swaps them at the same moment.
+/// links below the root are not followed.
 #[derive(Clone, Debug)]
 pub struct RealDisk {
     root: PathBuf,
@@ -44,13 +53,15 @@ impl RealDisk {
         Ok(full)
     }
 
-    /// Opens an existing regular file: opening a pipe could block for ever.
-    fn open(&self, path: &str, options: &OpenOptions) -> io::Result<File> {
+    /// Opens an existing regular file. The look at the name tells links, folders
+    /// and the rest apart in the same way on every system; [`open_file`] is for
+    /// what takes the name after that.
+    fn open(&self, path: &str, options: &mut OpenOptions) -> io::Result<File> {
         let full = self.resolve(path)?;
         if !fs::symlink_metadata(&full)?.is_file() {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "not a file"));
+            return Err(not_a_file());
         }
-        options.open(full)
+        open_file(&full, options)
     }
 
     fn reader(&self, path: &str) -> io::Result<File> {
@@ -79,6 +90,40 @@ impl RealDisk {
             Ok(_) => Err(ErrorKind::AlreadyExists.into()),
         }
     }
+}
+
+fn not_a_file() -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, "not a file")
+}
+
+/// Opens a regular file and nothing else, whatever was seen under its name before.
+fn open_file(full: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    let file = open_itself(full, options)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_a_file());
+    }
+    Ok(file)
+}
+
+/// Opens what has this name: a link is an error, and a pipe does not block.
+#[cfg(unix)]
+fn open_itself(full: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    use rustix::fs::{OFlags, fcntl_setfl};
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let file = options
+        .custom_flags(flags.bits().cast_signed())
+        .open(full)?;
+    // Only the opening must not wait. Some file systems would refuse to read.
+    fcntl_setfl(&file, OFlags::empty())?;
+    Ok(file)
+}
+
+/// Windows has a flag for links too, but it also switches off what brings the
+/// contents of files that are kept elsewhere, as in a cloud.
+#[cfg(not(unix))]
+fn open_itself(full: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    options.open(full)
 }
 
 /// A locked file. Closing it is not enough: a program that is just being started
@@ -245,7 +290,12 @@ impl Disk for RealDisk {
         // Windows cannot flush a directory, see `rename`. A new or removed name
         // may be lost there, but not out of order.
         if cfg!(unix) {
-            FLUSHES.flush(&File::open(full)?)?;
+            let folder = match path {
+                // It may be a link.
+                "" => File::open(full)?,
+                _ => open_itself(&full, OpenOptions::new().read(true))?,
+            };
+            FLUSHES.flush(&folder)?;
         }
         Ok(())
     }
@@ -306,6 +356,30 @@ mod tests {
             io::Error::from(rustix::io::Errno::NOTSUP).kind(),
             ErrorKind::Unsupported
         );
+    }
+
+    /// As if each had taken the name of a file just after the look at it.
+    #[cfg(unix)]
+    #[test]
+    fn links_and_pipes_are_not_opened() {
+        let dir = TempDir::new();
+        let [file, link, pipe] = ["file", "link", "pipe"].map(|name| dir.path().join(name));
+        fs::write(&file, b"1").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let mut options = OpenOptions::new();
+        for options in [options.clone().read(true), options.write(true)] {
+            open_file(&link, options).unwrap_err();
+            open_file(&pipe, options).unwrap_err();
+            let opened = open_file(&file, options).unwrap();
+            let flags = rustix::fs::fcntl_getfl(opened).unwrap();
+            assert!(!flags.contains(rustix::fs::OFlags::NONBLOCK));
+        }
+        let read = open_file(&pipe, OpenOptions::new().read(true));
+        assert_eq!(kind(read), ErrorKind::InvalidInput);
+        // The same for a folder that is flushed.
+        open_itself(&link, OpenOptions::new().read(true)).unwrap_err();
     }
 
     /// A program that is just being started has a copy of every open file, and with

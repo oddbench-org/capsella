@@ -11,6 +11,7 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# A rename that replaces nothing, which the standard library does not have.
-[target.'cfg(target_vendor = "apple")'.dependencies]
+# A rename that replaces nothing on macOS, and flags for opening a file on every
+# Unix: the standard library has neither.
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.7", default-features = false, features = ["std", "fs"] }
