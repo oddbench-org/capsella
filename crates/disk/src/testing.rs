@@ -58,15 +58,10 @@ struct State {
     /// on the usual disks of macOS and Windows. A name keeps the case it was
     /// given.
     ignores_case: bool,
-    /// Flushes asked for, also those that failed.
-    syncs: usize,
     /// Appears just before the next [`Disk::rename_new`] to this path.
     late: Option<(String, Vec<u8>)>,
-    /// Added to this file just before the next [`Disk::read`] of it.
-    growth: Option<(String, Vec<u8>)>,
     /// See [`TestDisk::set_readable`].
     unreadable: BTreeSet<String>,
-    irreplaceable: BTreeSet<String>,
     /// See [`TestDisk::bytes_read`].
     bytes_read: usize,
 }
@@ -135,11 +130,8 @@ impl TestDisk {
             seen_failures: 0,
             locks: BTreeMap::new(),
             ignores_case: false,
-            syncs: 0,
             late: None,
-            growth: None,
             unreadable: BTreeSet::new(),
-            irreplaceable: BTreeSet::new(),
             bytes_read: 0,
         }))
     }
@@ -151,7 +143,6 @@ impl TestDisk {
         let mut state = disk.state();
         state.is_off = Arc::clone(&ours.is_off);
         state.failed_flushes = Arc::clone(&ours.failed_flushes);
-        state.seen_failures = ours.seen_failures;
         drop(state);
         disk
     }
@@ -160,12 +151,6 @@ impl TestDisk {
     /// [`Disk::rename_new`] gives something its name.
     pub fn arrives_late(&self, path: &str, content: &[u8]) {
         self.state().late = Some((path.into(), content.to_vec()));
-    }
-
-    /// A sync client adds to this file in the last moment before the next
-    /// [`Disk::read`] of it.
-    pub fn grows_late(&self, path: &str, content: &[u8]) {
-        self.state().growth = Some((path.into(), content.to_vec()));
     }
 
     /// A disk that takes names in another case for the same name. A rename
@@ -181,11 +166,6 @@ impl TestDisk {
         self.state().fault = Some((count, fault));
     }
 
-    /// How many flushes of files and directories were asked for.
-    pub fn syncs(&self) -> usize {
-        self.state().syncs
-    }
-
     /// Lets `count` reads succeed and fails the next one.
     pub fn fail_read_after(&self, count: usize) {
         self.state().read_fault = Some(count);
@@ -199,16 +179,6 @@ impl TestDisk {
         match is_readable {
             true => unreadable.remove(path),
             false => unreadable.insert(path.into()),
-        };
-    }
-
-    /// Whether another file can be renamed onto this name. On Windows it cannot
-    /// as long as a program has the file there open.
-    pub fn set_replaceable(&self, path: &str, is_replaceable: bool) {
-        let irreplaceable = &mut self.state().irreplaceable;
-        match is_replaceable {
-            true => irreplaceable.remove(path),
-            false => irreplaceable.insert(path.into()),
         };
     }
 
@@ -348,7 +318,6 @@ impl TestDisk {
     }
 
     fn flush(&self, path: &str, find: fn(&State, &str) -> io::Result<usize>) -> io::Result<()> {
-        self.state().syncs += 1;
         let (mut state, is_broken) = self.changing()?;
         let index = find(&state, path)?;
         if is_broken {
@@ -573,10 +542,6 @@ impl Disk for TestDisk {
     }
 
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
-        let growth = self.state().growth.take_if(|(at, _)| at == path);
-        if let Some((path, content)) = growth {
-            self.write_at(&path, self.len(&path)?, &content)?;
-        }
         self.content_of(path, |content| match content.len() as u64 > limit {
             true => Err(too_large()),
             false => Ok(content),
@@ -640,9 +605,6 @@ impl Disk for TestDisk {
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         self.rename_nodes(|state| {
             let node = state.find(from)?;
-            if state.irreplaceable.contains(to) {
-                return Err(ErrorKind::PermissionDenied.into());
-            }
             // Not the node itself under its name in another case.
             if state
                 .find(to)
