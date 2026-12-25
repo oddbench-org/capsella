@@ -329,3 +329,36 @@ fn a_change_is_listed_wherever_it_is() {
     sample.git("clatra", &["config", "log.follow", "true"]);
     assert!(sample.report().contains(&listed), "{}", sample.report());
 }
+
+/// Each source is read, and a file from the oldest commit recorded for it.
+#[test]
+fn every_source_and_every_record_counts() {
+    let sample = Sample::upstream("records");
+    // `hikae` comes after `clatra`, in which nothing is new.
+    let file = "crates/wire/src/limits.rs";
+    let change = |text: &str| {
+        sample.write(&format!("hikae-origin/{file}"), text);
+        sample.commit("hikae-origin");
+        let head = sample.git("hikae-origin", &["rev-parse", "HEAD"]);
+        head.trim().to_string()
+    };
+    let old = change("one\n");
+    let between = change("two\n");
+    let new = change("three\n");
+    let after = change("four\n");
+    sample.git("", &["clone", "--quiet", "hikae-origin", "hikae"]);
+
+    // A newer record stands above the older one, and another below it.
+    let items = [&new, &old, &new].map(|since| {
+        let source = format!("oddbench-org/hikae {file}#L1-L1 at {since}, Apache-2.0");
+        format!("- with changes, for `format`: `{source}`\n  A sample.\n")
+    });
+    let records = sample.0.join("capsella/BORROWED.md");
+    let records = fs::read_to_string(records).expect("cannot read BORROWED.md");
+    let next = "\n## Upstream changes";
+    let records = records.replace(next, &(items.concat() + next));
+    sample.write("capsella/BORROWED.md", &records);
+
+    let listed = [between, new, after].map(|commit| (commit, file.to_string()));
+    assert_eq!(sample.listed(), listed.into_iter().collect());
+}
