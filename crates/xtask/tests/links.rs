@@ -307,16 +307,16 @@ fn repeated_headings_are_numbered() {
 #[test]
 fn anchor_is_built_from_the_rendered_heading() {
     let text = "# _a_\n# [b](a.md)\n# <i>c</i>\n# d&amp;e\n<!--\n# f\n-->\n# `_g` h_i <1 & j\n\
-                # k ![l](x.png)\n<pre>\n# p\n</pre>\n\n\
-                [ok](#a) [ok](#b) [ok](#c) [ok](#de) [ok](#_g-h_i-1--j) [ok](#k-)\n\
-                [a](#_a_) [b](#bamd) [c](#icic) [d](#dampe) [f](#f) [p](#p) [l](#k-l)\n";
+                # k ![l](x.png)\n# T ![b][i]\ntwo\nlines\n===\n\n[i]: x.png\n<pre>\n# p\n</pre>\n\n\
+                [ok](#a) [ok](#b) [ok](#c) [ok](#de) [ok](#_g-h_i-1--j) [ok](#k-) [ok](#t-) [ok](#twolines)\n\
+                [a](#_a_) [b](#bamd) [c](#icic) [d](#dampe) [f](#f) [p](#p) [l](#k-l) [i](#t-b) [t](#two-lines)\n";
     let tree = Tree::new("rendered", &[("a.md", text), ("x.png", "")]);
 
     let (code, errors) = tree.run();
 
     assert_eq!(code, Some(1), "{errors}");
-    assert_eq!(errors.matches("a.md:15: dead link").count(), 7, "{errors}");
-    assert_eq!(errors.matches("dead link").count(), 7, "{errors}");
+    assert_eq!(errors.matches("a.md:21: dead link").count(), 9, "{errors}");
+    assert_eq!(errors.matches("dead link").count(), 9, "{errors}");
 }
 
 #[test]
