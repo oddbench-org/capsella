@@ -97,30 +97,36 @@ fn parse(text: &str) -> Document {
     }
     // The text of the heading being read.
     let mut heading: Option<String> = None;
+    let mut images = 0;
     for (event, range) in parser.into_offset_iter() {
         match event {
             Event::Start(
-                Tag::Link {
+                ref tag @ (Tag::Link {
                     link_type: LinkType::Inline | LinkType::Autolink,
-                    dest_url,
+                    ref dest_url,
                     ..
                 }
                 | Tag::Image {
                     link_type: LinkType::Inline,
-                    dest_url,
+                    ref dest_url,
                     ..
-                },
+                }),
             ) => {
+                images += usize::from(matches!(tag, Tag::Image { .. }));
                 let link = (line(range.start), dest_url.to_string());
                 document.links.push(link);
             }
+            // A reference image: its link is read at the definition.
+            Event::Start(Tag::Image { .. }) => images += 1,
+            Event::End(TagEnd::Image) => images -= 1,
             Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
             Event::End(TagEnd::Heading(_)) => {
                 if let Some(heading) = heading.take() {
                     add_anchor(&mut document.anchors, &heading);
                 }
             }
-            Event::Text(text) | Event::Code(text) => {
+            // The alternative text of an image is no part of a heading.
+            Event::Text(text) | Event::Code(text) if images == 0 => {
                 if let Some(heading) = &mut heading {
                     heading.push_str(&text);
                 }
