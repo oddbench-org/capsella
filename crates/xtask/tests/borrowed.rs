@@ -802,3 +802,31 @@ fn copy_is_connected() {
         assert_eq!(reported, !connected, "{file}: {errors}");
     }
 }
+
+#[test]
+fn notice_comes_with_the_code() {
+    let sample = Sample::new("notice");
+    let notice = "Hikae\nCopyright 2026 Hikae contributors\n";
+    sample.write("hikae/NOTICE", notice);
+    sample.write("hikae/crates/wire/src/limits.rs", "const A: u8 = 1;\n");
+    sample.commit("hikae");
+    let old = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let line = sample.line("hikae crates/wire/src/limits.rs#L1-L1");
+    let file = "crates/format/build.rs";
+    sample.write(
+        &format!("capsella/{file}"),
+        &format!("{line}\nconst A: u8 = 1;\n"),
+    );
+    sample.list(&[("crates/format/src/cbor.rs", &old), (file, &line)]);
+    sample.commit("capsella");
+    let missing = "build.rs:1: `NOTICE` lacks the text of the one in hikae";
+    sample.fails(&[missing]);
+
+    sample.write("capsella/NOTICE", "Hikae\nCopyright Hikae contributors\n");
+    sample.commit("capsella");
+    sample.fails(&[missing]);
+
+    sample.write("capsella/NOTICE", &format!("Capsella\n\n{notice}"));
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+}

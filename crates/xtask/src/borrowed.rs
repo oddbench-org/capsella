@@ -8,7 +8,7 @@
 //! of the source, which is read from its clone beside this repository, and must not
 //! go on with the next ones. Later commits may change, move or split the code, but
 //! not the line: another line is another copy. Without that commit or the clone the
-//! check fails.
+//! check fails. If the source has a `NOTICE`, its text must be part of the one here.
 //!
 //! A borrowed Rust file must be in a crate, except in the commit that brings it:
 //! `mod` lines lead to it from a target that cargo finds by its place.
@@ -28,8 +28,6 @@
 //!   inside `mod name { .. }` is not followed, and neither is `#[path]`: a library
 //!   can bring in a file of a program that way;
 //! - lists of words and passwords: `tests/inventory.rs` checks them.
-//!
-//! Not checked yet: the `NOTICE` of the source.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -153,16 +151,19 @@ fn start<'a>(lines: &[&'a str]) -> Vec<&'a str> {
     lines.take(2).copied().collect()
 }
 
-/// Compares a copy, as it came, with the lines of the source. These are read
-/// from its clone beside this repository.
-fn compare(root: &Path, source: &Source, copy: Option<&Copy>) -> Result<(), String> {
+/// Compares a copy, as it came, with the lines of the source, and `NOTICE` with
+/// the one there. The source is read from its clone beside this repository.
+fn compare(root: &Path, source: &Source, copy: Option<&Copy>, notice: &str) -> Result<(), String> {
     let copy = copy.ok_or("cannot be compared: no commit brings this line, commit the copy")?;
     let project = source.repository.trim_start_matches("oddbench-org/");
     let clone = root.join("..").join(project);
     let advice = "clone it beside this repository, or run `git fetch` there";
     let failed = |error| format!("cannot be compared with {project}: {error}: {advice}");
-    let file = format!("{}:{}", source.commit, source.path);
-    let text = git(&clone, &["cat-file", "blob", &file]).map_err(failed)?;
+    let show = |path: &str| {
+        let file = format!("{}:{path}", source.commit);
+        git(&clone, &["cat-file", "blob", &file]).map_err(failed)
+    };
+    let text = show(source.path)?;
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let named = lines.get(source.first - 1..source.last).ok_or_else(|| {
         let count = lines.len();
@@ -185,6 +186,11 @@ fn compare(root: &Path, source: &Source, copy: Option<&Copy>) -> Result<(), Stri
              does not count",
             copy.commit
         ));
+    }
+    let theirs = ["ls-tree", "--name-only", source.commit, "NOTICE"];
+    let has_notice = !git(&clone, &theirs).map_err(failed)?.is_empty();
+    if has_notice && !notice.contains(&show("NOTICE")?) {
+        return Err(format!("`NOTICE` lacks the text of the one in {project}"));
     }
     Ok(())
 }
@@ -262,6 +268,7 @@ fn check(root: &Path) -> Result<Vec<String>, String> {
     let compiled = compiled(&texts);
     let brought = brought(root)?;
     let head = git(root, &["rev-parse", "HEAD"])?;
+    let notice = texts.get("NOTICE").map_or("", String::as_str);
     let mut problems = Vec::new();
     let mut here = BTreeSet::new();
     for (file, text) in &texts {
@@ -296,7 +303,7 @@ fn check(root: &Path) -> Result<Vec<String>, String> {
             }
             let copy = brought.get(line);
             commits.push(copy.map_or("", |copy| &copy.commit));
-            if let Err(message) = compare(root, &source, copy) {
+            if let Err(message) = compare(root, &source, copy, notice) {
                 problems.push(format!("{place}: {message}"));
             }
         }
