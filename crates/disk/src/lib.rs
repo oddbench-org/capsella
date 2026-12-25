@@ -43,10 +43,18 @@ impl std::fmt::Debug for Lock {
 }
 
 /// Files under one root. Paths are relative to it and separated by `/`; the
-/// empty path is the root.
+/// empty path is the root. Names that Windows reserves, as `nul`, are not refused.
 ///
 /// Nothing is sure to survive a power loss before [`Disk::sync`] for the
 /// content of a file and [`Disk::sync_dir`] for the names in a directory.
+///
+/// On Unix a new file has the mode 0600 and a new directory 0700 from the start;
+/// the umask can only take more away. An access list that a folder passes on still
+/// applies. On Windows both have the rights that the directory around them passes
+/// on.
+///
+/// On Linux whatever opens a file can answer `WouldBlock` while another program
+/// holds a lease on it, as a file server does.
 pub trait Disk: Send + Sync {
     /// Whole file; `FileTooLarge` if it is longer than `limit`.
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>>;
@@ -59,40 +67,43 @@ pub trait Disk: Send + Sync {
 
     /// `AlreadyExists` if there is anything under this name.
     fn create_dir(&self, path: &str) -> io::Result<()>;
-    /// Makes a file; `AlreadyExists` if there is anything under this name.
+    /// Makes a file; `AlreadyExists` if there is anything under this name. Any
+    /// other error can leave a part of it.
     fn create(&self, path: &str, content: &[u8]) -> io::Result<()>;
-    /// [`Disk::create_dir`] for what only this user may read, where the system
-    /// has such rights.
-    fn create_private_dir(&self, path: &str) -> io::Result<()> {
-        self.create_dir(path)
-    }
-    /// [`Disk::create`] for the same.
-    fn create_private(&self, path: &str, content: &[u8]) -> io::Result<()> {
-        self.create(path, content)
-    }
     /// Writes into an existing file.
     fn write_at(&self, path: &str, offset: u64, bytes: &[u8]) -> io::Result<()>;
     fn set_len(&self, path: &str, len: u64) -> io::Result<()>;
-    /// Replaces the target atomically.
+    /// Replaces the target atomically. On Windows an error can come from the flush
+    /// after that too: then the name has changed.
     fn rename(&self, from: &str, to: &str) -> io::Result<()>;
     /// The same, but `AlreadyExists` if there is anything under the new name.
     /// Where the system or the file system has no such rename, what appears
     /// after a look at the name and before the rename is replaced.
     fn rename_new(&self, from: &str, to: &str) -> io::Result<()>;
     fn remove_file(&self, path: &str) -> io::Result<()>;
+    /// Waits until the content of a file is safe on the drive.
     fn sync(&self, path: &str) -> io::Result<()>;
+    /// The same for the names in a directory. Windows has no such flush, so this
+    /// does nothing there but look at the path.
     fn sync_dir(&self, path: &str) -> io::Result<()>;
 
-    /// How many full flushes have failed so far, through this or any other
-    /// disk of the same drive. Such a failure can take with it what was only
-    /// written, and the next flush does not tell. So whoever writes asks before
-    /// that and after the flush, see [`none_failed_since`]: the one that failed
-    /// may have been told to somebody else, or to nobody.
+    /// How many flushes of this program have failed so far, on any drive. Such a
+    /// failure can take with it what was only written, and the next flush does not
+    /// tell. So whoever writes asks before that and after the flush, see
+    /// [`none_failed_since`]: the one that failed may have been told to somebody
+    /// else, or to nobody.
+    ///
+    /// This waits for the flushes that are running. If one of them hangs, as on a
+    /// network drive that is gone, this hangs too, and then every other flush.
     fn failed_flushes(&self) -> usize;
 
     /// Locks a file made for this, against other programs and this one;
-    /// `WouldBlock` if it is locked already. The end of the program frees it,
-    /// the file itself stays.
+    /// `WouldBlock` if it is locked already, or if there is a lease on it. The end
+    /// of the program frees it, the file itself stays.
+    ///
+    /// On a network drive macOS holds it against other programs only. This one gets
+    /// it again, and dropping either of the two frees it; on an SMB drive so does
+    /// `read` or `len` of the file. So take it once and leave the file alone.
     fn lock(&self, path: &str) -> io::Result<Lock>;
 }
 
@@ -115,12 +126,6 @@ impl<D: Disk + ?Sized> Disk for Arc<D> {
     }
     fn create(&self, path: &str, content: &[u8]) -> io::Result<()> {
         (**self).create(path, content)
-    }
-    fn create_private_dir(&self, path: &str) -> io::Result<()> {
-        (**self).create_private_dir(path)
-    }
-    fn create_private(&self, path: &str, content: &[u8]) -> io::Result<()> {
-        (**self).create_private(path, content)
     }
     fn write_at(&self, path: &str, offset: u64, bytes: &[u8]) -> io::Result<()> {
         (**self).write_at(path, offset, bytes)
@@ -168,9 +173,10 @@ pub(crate) fn too_large() -> io::Error {
     io::Error::new(ErrorKind::FileTooLarge, "file is larger than allowed")
 }
 
-/// An error if a full flush has failed since [`Disk::failed_flushes`] was
+/// An error if a flush has failed since [`Disk::failed_flushes`] was
 /// `before`. Ask after flushing what was written since then: it can be lost
-/// although that flush has succeeded.
+/// although that flush has succeeded. The drive can be another one, as that of a
+/// shared folder, so it is worth trying to write once more.
 pub fn none_failed_since(disk: &impl Disk, before: usize) -> io::Result<()> {
     if disk.failed_flushes() != before {
         return Err(io::Error::other(

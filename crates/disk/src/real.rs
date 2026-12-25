@@ -1,5 +1,20 @@
 // From oddbench-org/clatra crates/storage/src/disk.rs#L1-L704 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.
 //! The disk of the operating system.
+//!
+//! Others can write in a shared folder too, so a symbolic link is refused in every
+//! part of a path below the root. The root itself may be one. On Unix a file that
+//! is swapped for a link or a pipe after the look at its name is refused as well.
+//!
+//! What a swap at that moment can still do, because every path is looked up anew:
+//! - a folder on the way becomes a link, and any operation works on what has the
+//!   same name in another folder;
+//! - the folder itself becomes one, and `list` gives the names in another folder;
+//! - on Windows a file becomes one too, and is read or written elsewhere.
+//!
+//! The tests show that a flush is asked for, not what a power loss leaves. The
+//! systems promise it: `F_FULLFSYNC` on macOS, `fsync` on Linux, for a folder too.
+//! For a network drive it depends on the server. On Windows a new name is to be
+//! stored together with its file, see `rename`, and a removed one can come back.
 
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
@@ -16,8 +31,7 @@ use crate::{Disk, Lock, NodeKind, components, too_large};
 /// A directory of the operating system.
 ///
 /// Whoever can write to the synced folder may put a symbolic link there, so
-/// links below the root are not followed. This does not protect against a
-/// program on this device that swaps them at the same moment.
+/// links below the root are not followed.
 #[derive(Clone, Debug)]
 pub struct RealDisk {
     root: PathBuf,
@@ -44,13 +58,15 @@ impl RealDisk {
         Ok(full)
     }
 
-    /// Opens an existing regular file: opening a pipe could block for ever.
-    fn open(&self, path: &str, options: &OpenOptions) -> io::Result<File> {
+    /// Opens an existing regular file. The look at the name tells links, folders
+    /// and the rest apart in the same way on every system; [`open_file`] is for
+    /// what takes the name after that.
+    fn open(&self, path: &str, options: &mut OpenOptions) -> io::Result<File> {
         let full = self.resolve(path)?;
         if !fs::symlink_metadata(&full)?.is_file() {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "not a file"));
+            return Err(not_a_file());
         }
-        options.open(full)
+        open_file(&full, options)
     }
 
     fn reader(&self, path: &str) -> io::Result<File> {
@@ -59,12 +75,6 @@ impl RealDisk {
 
     fn writer(&self, path: &str) -> io::Result<File> {
         self.open(path, OpenOptions::new().write(true))
-    }
-
-    fn create_file(&self, path: &str, content: &[u8], options: &OpenOptions) -> io::Result<()> {
-        let full = self.resolve(path)?;
-        let mut file = options.open(full)?;
-        file.write_all(content)
     }
 
     /// `renamed` is what an exclusive rename has said.
@@ -81,7 +91,82 @@ impl RealDisk {
     }
 }
 
-/// Every full flush of this program goes through here. Which drive has failed
+fn not_a_file() -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, "not a file")
+}
+
+/// Opens a regular file and nothing else, whatever was seen under its name before.
+fn open_file(full: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    let file = open_itself(full, options)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_a_file());
+    }
+    Ok(file)
+}
+
+/// `len` is how long the file was a moment ago.
+fn read_whole(file: impl Read, len: u64, limit: u64) -> io::Result<Vec<u8>> {
+    // Reserved once, so that a large file is not copied while it is read.
+    let len = usize::try_from(len.min(limit)).map_err(|_| too_large())?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len.saturating_add(1))
+        .map_err(|e| io::Error::new(ErrorKind::OutOfMemory, e))?;
+    // It can have grown meanwhile.
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+/// Opens what has this name: a link is an error, and a pipe does not block.
+#[cfg(unix)]
+fn open_itself(full: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    use rustix::fs::{OFlags, fcntl_setfl};
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let file = options
+        .custom_flags(flags.bits().cast_signed())
+        .open(full)?;
+    // Only the opening must not wait. Some file systems would refuse to read.
+    fcntl_setfl(&file, OFlags::empty())?;
+    Ok(file)
+}
+
+/// Windows has a flag for links too, but it also switches off what brings the
+/// contents of files that are kept elsewhere, as in a cloud.
+#[cfg(not(unix))]
+fn open_itself(full: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    options.open(full)
+}
+
+/// Opens a folder and nothing else; a pipe does not block. Whoever puts one there
+/// must not make a flush fail: that counts against everything that is stored at
+/// the moment.
+#[cfg(unix)]
+fn open_folder(full: &Path, may_be_link: bool) -> io::Result<File> {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut flags = OFlags::DIRECTORY;
+    flags.set(OFlags::NOFOLLOW, !may_be_link);
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits().cast_signed())
+        .open(full)
+}
+
+/// A locked file. Closing it is not enough: a program that is just being started
+/// has a copy of it for a moment, and the lock would last as long.
+struct Locked(File);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Every flush of this program goes through here. Which drive has failed
 /// is not worth knowing: then nothing that waits for a flush is trusted.
 static FLUSHES: Flushes = Flushes::new();
 
@@ -98,8 +183,12 @@ impl Flushes {
     }
 
     fn flush(&self, file: &File) -> io::Result<()> {
+        self.count(|| flush_drive(file))
+    }
+
+    fn count(&self, flush: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         let failed = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        file.sync_all().inspect_err(|_| {
+        flush().inspect_err(|_| {
             failed.fetch_add(1, Ordering::Relaxed);
         })
     }
@@ -107,6 +196,18 @@ impl Flushes {
     fn failed(&self) -> usize {
         let mut failed = self.0.write().unwrap_or_else(PoisonError::into_inner);
         *failed.get_mut()
+    }
+}
+
+/// On macOS a network drive has no full flush. The other one reaches the server,
+/// and that is all that can be done: it is no failure.
+fn flush_drive(file: &File) -> io::Result<()> {
+    match file.sync_all() {
+        #[cfg(target_vendor = "apple")]
+        Err(e) if e.kind() == ErrorKind::Unsupported => {
+            Ok(rustix::io::retry_on_intr(|| rustix::fs::fsync(file))?)
+        }
+        flushed => flushed,
     }
 }
 
@@ -126,19 +227,8 @@ fn rename_exclusively(_: &Path, _: &Path) -> io::Result<()> {
 impl Disk for RealDisk {
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
         let file = self.reader(path)?;
-        // Reserved once, so that a large file is not copied while it is read.
-        let len = file.metadata()?.len().min(limit);
-        let len = usize::try_from(len).map_err(|_| too_large())?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(len.saturating_add(1))
-            .map_err(|e| io::Error::new(ErrorKind::OutOfMemory, e))?;
-        // It can have grown meanwhile.
-        file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > limit {
-            return Err(too_large());
-        }
-        Ok(bytes)
+        let len = file.metadata()?.len();
+        read_whole(file, len, limit)
     }
 
     fn read_at(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
@@ -169,29 +259,18 @@ impl Disk for RealDisk {
     }
 
     fn create_dir(&self, path: &str) -> io::Result<()> {
-        fs::create_dir(self.resolve(path)?)
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.recursive(false).create(self.resolve(path)?)
     }
 
     fn create(&self, path: &str, content: &[u8]) -> io::Result<()> {
         let mut options = OpenOptions::new();
-        self.create_file(path, content, options.write(true).create_new(true))
-    }
-
-    // Windows keeps the folder of the state for one user by itself.
-    #[cfg(unix)]
-    fn create_private_dir(&self, path: &str) -> io::Result<()> {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(self.resolve(path)?)
-    }
-
-    #[cfg(unix)]
-    fn create_private(&self, path: &str, content: &[u8]) -> io::Result<()> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut options = OpenOptions::new();
-        let options = options.write(true).create_new(true).mode(0o600);
-        self.create_file(path, content, options)
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let new = options.write(true).create_new(true);
+        new.open(self.resolve(path)?)?.write_all(content)
     }
 
     fn write_at(&self, path: &str, offset: u64, bytes: &[u8]) -> io::Result<()> {
@@ -208,10 +287,10 @@ impl Disk for RealDisk {
         let to = self.resolve(to)?;
         fs::rename(self.resolve(from)?, &to)?;
         if cfg!(windows) && to.is_file() {
-            // `sync_dir` can do nothing there. Flushing the file also flushes
+            // `sync_dir` can do nothing there. Flushing the file should also flush
             // the journal of the file system with the new name. A folder
             // cannot be opened for that.
-            FLUSHES.flush(&OpenOptions::new().write(true).open(to)?)?;
+            FLUSHES.flush(&open_file(&to, OpenOptions::new().write(true))?)?;
         }
         Ok(())
     }
@@ -230,14 +309,17 @@ impl Disk for RealDisk {
         FLUSHES.flush(&self.writer(path)?)
     }
 
+    #[cfg(unix)]
     fn sync_dir(&self, path: &str) -> io::Result<()> {
-        let full = self.resolve(path)?;
-        // Windows cannot flush a directory, see `rename`. A new or removed name
-        // may be lost there, but not out of order.
-        if cfg!(unix) {
-            FLUSHES.flush(&File::open(full)?)?;
-        }
-        Ok(())
+        // The root may be a link.
+        let folder = open_folder(&self.resolve(path)?, path.is_empty())?;
+        FLUSHES.flush(&folder)
+    }
+
+    /// Windows cannot flush a directory, see `rename`.
+    #[cfg(not(unix))]
+    fn sync_dir(&self, path: &str) -> io::Result<()> {
+        self.resolve(path).map(drop)
     }
 
     fn failed_flushes(&self) -> usize {
@@ -251,7 +333,7 @@ impl Disk for RealDisk {
         }
         let file = self.writer(path)?;
         match file.try_lock() {
-            Ok(()) => Ok(Lock::new(file)),
+            Ok(()) => Ok(Lock::new(Locked(file))),
             Err(TryLockError::WouldBlock) => Err(ErrorKind::WouldBlock.into()),
             Err(TryLockError::Error(e)) => Err(e),
         }
@@ -260,6 +342,8 @@ impl Disk for RealDisk {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::common::TempDir;
 
@@ -298,18 +382,129 @@ mod tests {
         );
     }
 
+    /// The fallback is not what macOS uses: there nothing can come in between.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn exclusive_rename_replaces_nothing() {
+        let dir = TempDir::new();
+        let [new, taken, free] = ["new", "taken", "free"].map(|name| dir.path().join(name));
+        fs::write(&new, b"new").unwrap();
+        fs::write(&taken, b"taken").unwrap();
+        let renamed = rename_exclusively(&new, &taken);
+        assert_eq!(kind(renamed), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&taken).unwrap(), b"taken");
+        rename_exclusively(&new, &free).unwrap();
+        assert_eq!(fs::read(&free).unwrap(), b"new");
+    }
+
+    /// The file grows while it is read, perhaps without end.
+    #[test]
+    fn read_stops_after_the_limit() {
+        struct More;
+        impl Read for More {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                panic!("read on after the limit")
+            }
+        }
+        let growing = io::repeat(b'1').take(5).chain(More);
+        assert_eq!(kind(read_whole(growing, 1, 4)), ErrorKind::FileTooLarge);
+        // It has grown, but not too much.
+        let file = io::repeat(b'1').take(4);
+        assert_eq!(read_whole(file, 1, 4).unwrap(), b"1111");
+    }
+
+    /// Whatever promises to flush has to wait while the count is held.
+    #[test]
+    fn every_promised_flush_is_made() {
+        let dir = TempDir::new();
+        // In an `Arc`: a disk with several owners has to flush as well.
+        let disk = Arc::new(RealDisk::new(dir.path()));
+        disk.create("f", b"1").unwrap();
+        disk.create_dir("d").unwrap();
+        let names: &[_] = if cfg!(windows) {
+            &["sync", "rename"]
+        } else {
+            &["sync", "sync_dir", "sync_dir of the root"]
+        };
+        for name in names {
+            let flush = || match *name {
+                "sync" => disk.sync("f"),
+                "rename" => disk.rename("f", "g"),
+                "sync_dir" => disk.sync_dir("d"),
+                _ => disk.sync_dir(""),
+            };
+            std::thread::scope(|threads| {
+                let held = FLUSHES.0.write().unwrap();
+                let running = threads.spawn(flush);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let is_waiting = !running.is_finished();
+                drop(held);
+                running.join().unwrap().unwrap();
+                assert!(is_waiting, "{name}");
+            });
+        }
+    }
+
+    /// As if each had taken the name of a file just after the look at it.
+    #[cfg(unix)]
+    #[test]
+    fn links_and_pipes_are_not_opened() {
+        let dir = TempDir::new();
+        let [file, link, pipe] = ["file", "link", "pipe"].map(|name| dir.path().join(name));
+        fs::write(&file, b"1").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let mut options = OpenOptions::new();
+        for options in [options.clone().read(true), options.write(true)] {
+            open_file(&link, options).unwrap_err();
+            open_file(&pipe, options).unwrap_err();
+            let opened = open_file(&file, options).unwrap();
+            let flags = rustix::fs::fcntl_getfl(opened).unwrap();
+            assert!(!flags.contains(rustix::fs::OFlags::NONBLOCK));
+        }
+        let read = open_file(&pipe, OpenOptions::new().read(true));
+        assert_eq!(kind(read), ErrorKind::InvalidInput);
+        // The same for a folder that is flushed.
+        let folder = dir.path().join("folder");
+        std::os::unix::fs::symlink(dir.path(), &folder).unwrap();
+        open_folder(&folder, false).unwrap_err();
+        open_folder(&folder, true).unwrap();
+    }
+
+    /// A program that is just being started has a copy of every open file, and with
+    /// it the lock, until it runs.
+    #[test]
+    fn lock_ends_although_its_file_is_open_elsewhere() {
+        let dir = TempDir::new();
+        let path = dir.path().join("l");
+        let file = File::create(&path).unwrap();
+        let copy = file.try_clone().unwrap();
+        file.try_lock().unwrap();
+        let again = File::create(&path).unwrap();
+        again.try_lock().unwrap_err();
+        drop(Locked(file));
+        again.try_lock().unwrap();
+        drop(copy);
+    }
+
     /// Not the count of the program: what other tests store would be refused.
     /// That one has a test in a program of its own, `tests/failed_flushes.rs`.
     #[test]
     fn count_waits_for_flushes_that_can_still_fail() {
         let flushes = Flushes::new();
+        let (started, has_started) = std::sync::mpsc::channel();
         std::thread::scope(|threads| {
-            let running = flushes.0.read().unwrap();
-            let asked = threads.spawn(|| flushes.failed());
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            running.fetch_add(1, Ordering::Relaxed);
-            drop(running);
-            assert_eq!(asked.join().unwrap(), 1);
+            let running = threads.spawn(|| {
+                flushes.count(|| {
+                    started.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    Err(ErrorKind::Other.into())
+                })
+            });
+            has_started.recv().unwrap();
+            assert_eq!(flushes.failed(), 1);
+            running.join().unwrap().unwrap_err();
         });
     }
 }
