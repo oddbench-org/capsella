@@ -273,3 +273,22 @@ fn undefined_reference_is_reported() {
     }
     assert_eq!(errors.matches("reference").count(), 2, "{errors}");
 }
+
+#[test]
+fn anchor_must_match_a_heading() {
+    let other = "# Über `links`: a_b, C & D-e ##\n  ### Second\n#not one\n";
+    let good = "# Here\n[a](#here) [b](o.md#%C3%BCber-links-a_b-c--d-e) [c](d/o.md#second)\n\
+                [d](#) [e](m.rs#L1)\n";
+    let files = [("o.md", other), ("d/o.md", other), ("m.rs", "")];
+    let tree = Tree::new("anchor", &[("a.md", good), files[0], files[1], files[2]]);
+    assert_eq!(tree.run(), (Some(0), String::new()));
+
+    tree.write(
+        "a.md",
+        b"# Here\n[a](#gone) [b](o.md#not-one) [c](d#second) [d](o.md#Second)\n",
+    );
+    let (code, errors) = tree.run();
+    assert_eq!(code, Some(1), "{errors}");
+    assert_eq!(errors.matches("dead link").count(), 4, "{errors}");
+    assert!(errors.contains("a.md:2: dead link `#gone`"), "{errors}");
+}
