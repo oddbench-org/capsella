@@ -34,6 +34,22 @@ fn external(link: &str) -> bool {
     })
 }
 
+/// The text with its percent escapes decoded. One that cannot be read is left
+/// as it is.
+fn decode(text: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = text.as_bytes();
+    while let [first, tail @ ..] = rest {
+        let hex = tail.get(..2).filter(|_| *first == b'%');
+        let code = hex
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        bytes.push(code.unwrap_or(*first));
+        rest = if code.is_some() { &tail[2..] } else { tail };
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// The destinations of the links and images, with their line numbers.
 fn parse(text: &str) -> Vec<(usize, String)> {
     let mut links = Vec::new();
@@ -104,7 +120,7 @@ fn read(root: &Path, file: &str) -> Result<String, String> {
 
 /// Whether the link in `file` leads nowhere.
 fn dead(root: &Path, files: &[String], file: &str, link: &str) -> Result<bool, String> {
-    let target = resolve(file, link).filter(|_| !link.is_empty());
+    let target = resolve(file, &decode(link)).filter(|_| !link.is_empty());
     let Some(target) = target.filter(|target| exists(root, files, target)) else {
         return Ok(true);
     };

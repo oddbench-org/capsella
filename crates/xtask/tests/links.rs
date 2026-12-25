@@ -198,3 +198,23 @@ fn symlink_out_of_the_repository_is_dead() {
     assert!(errors.contains("a.md:1: dead link `out`"), "{errors}");
     assert_eq!(errors.matches("dead link").count(), 1, "{errors}");
 }
+
+#[test]
+fn destinations_are_read_as_written_in_markdown() {
+    let text =
+        "[a](my%20file.md) [b](<my file.md>) [c](x\\(1\\).md) [d](x(1).md \"t\")\n[f](\nx(1).md)\n";
+    let files = [
+        ("d.md", ""),
+        ("my file.md", ""),
+        ("x(1).md", ""),
+        ("a/b.md", ""),
+    ];
+    let tree = Tree::new("forms", &files);
+    tree.write("d.md", text.as_bytes());
+    assert_eq!(tree.run(), (Some(0), String::new()));
+
+    tree.write("d.md", b"[a]()\n");
+    let (code, errors) = tree.run();
+    assert_eq!(code, Some(1), "{errors}");
+    assert_eq!(errors.matches("dead link").count(), 1, "{errors}");
+}
