@@ -135,8 +135,8 @@ mod system {
 
     use rustix::{
         fs::{
-            AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, fchmod, fcntl_setfl, fstat,
-            mkdirat, openat, renameat, renameat_with, statat, unlinkat,
+            AtFlags, CWD, Dir, FileType, Mode, OFlags, RawMode, RenameFlags, fchmod, fcntl_setfl,
+            fstat, mkdirat, openat, renameat, renameat_with, statat, unlinkat,
         },
         io::{Errno, retry_on_intr},
         path::Arg,
@@ -298,12 +298,13 @@ mod system {
             }
             let folder = &place.folder;
             let mode = Mode::from_raw_mode(fstat(folder)?.st_mode) | Mode::RWXU;
-            let for_new = access_list(folder, "system.posix_acl_default");
-            Ok(Rights::from_folder(mode & possible, for_new))
+            let [own, for_new] = ["system.posix_acl_access", "system.posix_acl_default"]
+                .map(|name| access_list(folder, name));
+            Ok(Rights::from_folder(mode & possible, own, for_new))
         }
 
-        /// From the mode of the folder and its access list for what is new.
-        fn from_folder(mode: Mode, for_new: List) -> Rights {
+        /// From the mode of the folder and its two access lists.
+        fn from_folder(mode: Mode, own: List, for_new: List) -> Rights {
             match for_new {
                 // The system follows it instead of the umask, and a change of the mode
                 // would go against it.
@@ -311,10 +312,13 @@ mod system {
                     at_once: mode,
                     then: None,
                 },
-                Err(Errno::NODATA | Errno::NOTSUP) => Rights {
-                    at_once: mode,
-                    then: Some(mode),
-                },
+                Err(Errno::NODATA | Errno::NOTSUP) => {
+                    let mode = own.map_or(mode, |list| without_mask(mode, &list));
+                    Rights {
+                        at_once: mode,
+                        then: Some(mode),
+                    }
+                }
                 // It is not known whether there is one. Rather too little than too much.
                 Err(_) => Rights {
                     at_once: mode,
@@ -342,6 +346,16 @@ mod system {
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     fn access_list(_: &OwnedFd, _: &str) -> List {
         Err(Errno::NODATA)
+    }
+
+    /// If a folder has an access list, its mode does not show what the group may do, but
+    /// the most that the group or anybody named in the list may.
+    fn without_mask(mode: Mode, list: &[u8]) -> Mode {
+        // After four bytes come eight for each entry: whose it is, the rights, a number.
+        let (entries, _) = list.get(4..).unwrap_or_default().as_chunks::<8>();
+        let group = entries.iter().find(|entry| entry[0] == 4);
+        let group = RawMode::from(group.map_or(0, |entry| entry[2])) << 3;
+        mode & (Mode::from_raw_mode(group) | !Mode::RWXG)
     }
 
     /// Adds what was kept back. A file system without such rights can refuse or show

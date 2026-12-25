@@ -246,3 +246,25 @@ fn list_for_new_files_goes_before_the_mode() {
     let modes = ["d", "f", "d/f"].map(|name| mode(dir.path().join(name)));
     assert_eq!(modes, ["750", "640", "640"]);
 }
+
+/// With an access list the mode shows for the group what anybody in the list may do.
+#[cfg(target_os = "linux")]
+#[test]
+fn group_gets_no_rights_of_others_in_the_list() {
+    let dir = TempDir::new();
+    // The owner, a user, the group, the most for both of these, and the others.
+    let entries = [
+        (1, 7, u32::MAX),
+        (2, 7, 12345),
+        (4, 5, u32::MAX),
+        (0x10, 7, u32::MAX),
+        (0x20, 5, u32::MAX),
+    ];
+    set_list(dir.path(), "system.posix_acl_access", &entries);
+    assert_eq!(mode(dir.path()), "775");
+    let disk = RealDisk::shared(dir.path());
+    disk.create_dir("d").unwrap();
+    disk.create("f", b"1").unwrap();
+    let modes = ["d", "f"].map(|name| mode(dir.path().join(name)));
+    assert_eq!(modes, ["755", "644"]);
+}
