@@ -159,3 +159,33 @@ fn repeated_name_fails() {
     let expected = "docs/scenarios.md:3: scenario `open_vault` is already at line 1";
     assert!(errors.contains(expected), "{errors}");
 }
+
+#[test]
+fn ill_formed_name_fails() {
+    let tree = Tree::new(
+        "ill-formed",
+        "### Open vault\n###\n### open__vault\n### 2nd_vault\n### vault_2\n",
+        concat!(
+            "// scenario: vault_2\n#[test]\nfn a() {}\n",
+            "// scenario: open-vault\n#[test]\nfn b() {}\n",
+            "// scenario:\n#[test]\nfn c() {}\n",
+        ),
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for place in [
+        "scenarios.md:1",
+        "scenarios.md:2",
+        "scenarios.md:3",
+        "scenarios.md:4",
+        "sample.rs:4",
+        "sample.rs:7",
+    ] {
+        let expected = format!("{place}: ill-formed scenario name");
+        assert!(errors.contains(&expected), "{place}: {errors}");
+    }
+    // Nothing else is said about these names.
+    assert_eq!(errors.lines().count(), 7, "{errors}");
+}

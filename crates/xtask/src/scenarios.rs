@@ -17,9 +17,25 @@ fn headings(document: &str) -> impl Iterator<Item = (usize, &str)> {
         let heading = line.trim_start_matches(' ');
         let rest = heading.strip_prefix("###")?;
         // Four spaces or more make a code block, as in the introduction.
-        let is_heading = line.len() - heading.len() < 4 && rest.starts_with([' ', '\t']);
+        let is_heading =
+            line.len() - heading.len() < 4 && (rest.is_empty() || rest.starts_with([' ', '\t']));
         is_heading.then(|| (index + 1, rest.trim()))
     })
+}
+
+/// Whether the name is snake_case and starts with a letter.
+fn well_formed(name: &str) -> bool {
+    name.starts_with(|first: char| first.is_ascii_lowercase())
+        && name.split('_').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+fn ill_formed(place: &str, name: &str) -> String {
+    format!("{place}: ill-formed scenario name `{name}`")
 }
 
 /// A mark found in a source file.
@@ -148,6 +164,10 @@ fn check(root: &Path) -> Result<Report, String> {
     let mut problems = Vec::new();
     let mut scenarios: Vec<(usize, &str)> = Vec::new();
     for (line, name) in headings(&document) {
+        if !well_formed(name) {
+            problems.push(ill_formed(&format!("{DOCUMENT}:{line}"), name));
+            continue;
+        }
         match scenarios.iter().find(|(_, known)| *known == name) {
             Some((first, _)) => problems.push(format!(
                 "{DOCUMENT}:{line}: scenario `{name}` is already at line {first}"
@@ -164,6 +184,10 @@ fn check(root: &Path) -> Result<Report, String> {
         let shown = path.strip_prefix(root).unwrap_or(path).display();
         for mark in marks(&read(path)?) {
             let (line, name) = (mark.line, mark.name);
+            if !well_formed(name) {
+                problems.push(ill_formed(&format!("{shown}:{line}"), name));
+                continue;
+            }
             if !scenarios.iter().any(|(_, scenario)| *scenario == name) {
                 problems.push(format!(
                     "{shown}:{line}: no scenario `{name}` in {DOCUMENT}"
