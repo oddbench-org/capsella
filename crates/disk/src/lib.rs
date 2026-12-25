@@ -50,10 +50,9 @@ impl std::fmt::Debug for Lock {
 /// Nothing is sure to survive a power loss before [`Disk::sync`] for the
 /// content of a file and [`Disk::sync_dir`] for the names in a directory.
 ///
-/// On Unix a new file has the mode 0600 and a new directory 0700 from the start;
-/// the umask can only take more away. An access list that a folder passes on still
-/// applies. On Windows both have the rights that the directory around them passes
-/// on.
+/// Who may use a new file or directory on Unix is chosen with [`RealDisk::new`] or
+/// [`RealDisk::shared`]. An access list that a folder passes on still applies. On
+/// Windows both have the rights that the directory around them passes on.
 ///
 /// On Linux whatever opens a file can answer `WouldBlock` while another program
 /// holds a lease on it, as a file server does.

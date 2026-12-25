@@ -38,11 +38,31 @@ use system::Place;
 #[derive(Clone, Debug)]
 pub struct RealDisk {
     root: PathBuf,
+    is_shared: bool,
 }
 
 impl RealDisk {
+    /// Files only for their owner: on Unix a new file has the mode 0600 and a new
+    /// directory 0700 from the start; the umask can only take more away.
     pub fn new(root: impl Into<PathBuf>) -> RealDisk {
-        RealDisk { root: root.into() }
+        RealDisk {
+            root: root.into(),
+            is_shared: false,
+        }
+    }
+
+    /// Files for everybody who may use this folder: on Unix a new file and a new
+    /// directory get the mode of the directory they are made in, whatever the umask is.
+    /// But no file can be executed, and the owner can always read and write. A renamed
+    /// file keeps what it has. Where the system refuses a mode, as on FAT32, what it
+    /// gives by itself stays.
+    ///
+    /// On Windows this is the same as [`RealDisk::new`].
+    pub fn shared(root: impl Into<PathBuf>) -> RealDisk {
+        RealDisk {
+            root: root.into(),
+            is_shared: true,
+        }
     }
 
     fn resolve(&self, path: &str) -> io::Result<Place> {
@@ -110,8 +130,8 @@ mod system {
 
     use rustix::{
         fs::{
-            AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, fcntl_setfl, mkdirat, openat,
-            renameat, renameat_with, statat, unlinkat,
+            AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, fchmod, fcntl_setfl, fstat,
+            mkdirat, openat, renameat, renameat_with, statat, unlinkat,
         },
         io::{Errno, retry_on_intr},
         path::Arg,
@@ -234,15 +254,43 @@ mod system {
         Ok(Some(node_kind(kind)))
     }
 
-    pub fn create_dir(place: &Place) -> io::Result<()> {
-        Ok(mkdirat(&place.folder, &place.name, Mode::RWXU)?)
+    pub fn create_dir(place: &Place, is_shared: bool) -> io::Result<()> {
+        let mode = new_mode(place, is_shared)?;
+        mkdirat(&place.folder, &place.name, mode)?;
+        if is_shared && let Ok(made) = open(place, OFlags::RDONLY | OFlags::DIRECTORY) {
+            pass_rights(&made, mode);
+        }
+        Ok(())
     }
 
-    pub fn create_file(place: &Place) -> io::Result<File> {
+    pub fn create_file(place: &Place, is_shared: bool) -> io::Result<File> {
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
-        let mode = Mode::RUSR | Mode::WUSR;
+        let mode = new_mode(place, is_shared)? & Mode::from_raw_mode(0o666);
         let made = retry_on_intr(|| openat(&place.folder, &place.name, flags, mode))?;
+        if is_shared {
+            pass_rights(&made, mode);
+        }
         Ok(made.into())
+    }
+
+    /// For a folder. A file gets the same without the bits for executing.
+    fn new_mode(place: &Place, is_shared: bool) -> io::Result<Mode> {
+        let folder = if is_shared {
+            Mode::from_raw_mode(fstat(&place.folder)?.st_mode)
+        } else {
+            Mode::empty()
+        };
+        Ok(folder | Mode::RWXU)
+    }
+
+    /// Adds what the umask and the system have kept back. A file system without such
+    /// rights can refuse or show more than was asked for: then its own rights hold.
+    fn pass_rights(made: &OwnedFd, mode: Mode) {
+        if let Ok(has) = fstat(made)
+            && !Mode::from_raw_mode(has.st_mode).contains(mode)
+        {
+            let _ = fchmod(made, mode);
+        }
     }
 
     pub fn rename(from: &Place, to: &Place) -> io::Result<()> {
@@ -271,7 +319,7 @@ mod system {
 #[cfg(not(unix))]
 mod system {
     use std::fs::{self, OpenOptions};
-    pub use std::fs::{create_dir, remove_file, rename};
+    pub use std::fs::{remove_file, rename};
 
     use super::*;
 
@@ -328,7 +376,11 @@ mod system {
         Ok(found)
     }
 
-    pub fn create_file(place: &Path) -> io::Result<File> {
+    pub fn create_dir(place: &Path, _is_shared: bool) -> io::Result<()> {
+        fs::create_dir(place)
+    }
+
+    pub fn create_file(place: &Path, _is_shared: bool) -> io::Result<File> {
         OpenOptions::new().write(true).create_new(true).open(place)
     }
 
@@ -441,11 +493,12 @@ impl Disk for RealDisk {
     }
 
     fn create_dir(&self, path: &str) -> io::Result<()> {
-        system::create_dir(&self.resolve(path)?)
+        system::create_dir(&self.resolve(path)?, self.is_shared)
     }
 
     fn create(&self, path: &str, content: &[u8]) -> io::Result<()> {
-        system::create_file(&self.resolve(path)?)?.write_all(content)
+        let mut file = system::create_file(&self.resolve(path)?, self.is_shared)?;
+        file.write_all(content)
     }
 
     fn write_at(&self, path: &str, offset: u64, bytes: &[u8]) -> io::Result<()> {
