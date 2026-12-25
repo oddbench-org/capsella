@@ -104,6 +104,22 @@ fn open_file(full: &Path, options: &mut OpenOptions) -> io::Result<File> {
     Ok(file)
 }
 
+/// `len` is how long the file was a moment ago.
+fn read_whole(file: impl Read, len: u64, limit: u64) -> io::Result<Vec<u8>> {
+    // Reserved once, so that a large file is not copied while it is read.
+    let len = usize::try_from(len.min(limit)).map_err(|_| too_large())?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len.saturating_add(1))
+        .map_err(|e| io::Error::new(ErrorKind::OutOfMemory, e))?;
+    // It can have grown meanwhile.
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
 /// Opens what has this name: a link is an error, and a pipe does not block.
 #[cfg(unix)]
 fn open_itself(full: &Path, options: &mut OpenOptions) -> io::Result<File> {
@@ -207,19 +223,8 @@ fn rename_exclusively(_: &Path, _: &Path) -> io::Result<()> {
 impl Disk for RealDisk {
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
         let file = self.reader(path)?;
-        // Reserved once, so that a large file is not copied while it is read.
-        let len = file.metadata()?.len().min(limit);
-        let len = usize::try_from(len).map_err(|_| too_large())?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(len.saturating_add(1))
-            .map_err(|e| io::Error::new(ErrorKind::OutOfMemory, e))?;
-        // It can have grown meanwhile.
-        file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > limit {
-            return Err(too_large());
-        }
-        Ok(bytes)
+        let len = file.metadata()?.len();
+        read_whole(file, len, limit)
     }
 
     fn read_at(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
@@ -386,6 +391,22 @@ mod tests {
         assert_eq!(fs::read(&taken).unwrap(), b"taken");
         rename_exclusively(&new, &free).unwrap();
         assert_eq!(fs::read(&free).unwrap(), b"new");
+    }
+
+    /// The file grows while it is read, perhaps without end.
+    #[test]
+    fn read_stops_after_the_limit() {
+        struct More;
+        impl Read for More {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                panic!("read on after the limit")
+            }
+        }
+        let growing = io::repeat(b'1').take(5).chain(More);
+        assert_eq!(kind(read_whole(growing, 1, 4)), ErrorKind::FileTooLarge);
+        // It has grown, but not too much.
+        let file = io::repeat(b'1').take(4);
+        assert_eq!(read_whole(file, 1, 4).unwrap(), b"1111");
     }
 
     /// Whatever promises to flush has to wait while the count is held.
