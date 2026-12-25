@@ -3,7 +3,7 @@
 //! A mark is a comment line of its own, `// scenario: <name>`, above a test.
 //! The sources are scanned as text, not parsed as Rust.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,13 +22,76 @@ fn headings(document: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
-/// The names of the marks in a source file, with their lines.
-fn marks(source: &str) -> impl Iterator<Item = (usize, &str)> {
-    source.lines().enumerate().filter_map(|(index, line)| {
-        let comment = line.trim_start().strip_prefix("//")?;
-        let name = comment.trim_start().strip_prefix("scenario:")?;
-        Some((index + 1, name.trim()))
-    })
+/// A mark found in a source file.
+struct Mark<'a> {
+    line: usize,
+    name: &'a str,
+    /// The test under the mark does not run.
+    ignored: bool,
+}
+
+/// Splits a source into its code, with comment lines blanked, and those
+/// comments, each with its offset in the code.
+fn split(source: &str) -> (String, Vec<(usize, &str)>) {
+    let mut code = String::new();
+    let mut comments = Vec::new();
+    for line in source.split_inclusive('\n') {
+        match line.trim_start().strip_prefix("//") {
+            Some(comment) => {
+                comments.push((code.len(), comment));
+                code.push_str(&" ".repeat(line.len() - 1));
+                code.push('\n');
+            }
+            None => code.push_str(line),
+        }
+    }
+    (code, comments)
+}
+
+/// Where the bracket that closes an attribute is, in the text after its `#[`.
+fn closing(text: &str) -> Option<usize> {
+    let mut depth = 0;
+    for (at, byte) in text.bytes().enumerate() {
+        match byte {
+            b'[' => depth += 1,
+            b']' if depth == 0 => return Some(at),
+            b']' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The attributes right after `at`, without their brackets.
+fn attributes(code: &str, at: usize) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut after = code[at..].trim_start();
+    while let Some(inner) = after.strip_prefix("#[") {
+        let Some(end) = closing(inner) else { break };
+        found.push(&inner[..end]);
+        after = inner[end + 1..].trim_start();
+    }
+    found
+}
+
+/// The path of an attribute, such as `ignore` in `ignore = "slow"`.
+fn path_of(attribute: &str) -> &str {
+    let path = attribute.split(['(', '=']).next();
+    path.unwrap_or_default().trim()
+}
+
+fn marks(source: &str) -> Vec<Mark<'_>> {
+    let (code, comments) = split(source);
+    let marks = comments.into_iter().filter_map(|(at, comment)| {
+        let name = comment.trim_start().strip_prefix("scenario:")?.trim();
+        let attributes = attributes(&code, at);
+        Some(Mark {
+            line: code[..at].matches('\n').count() + 1,
+            name,
+            ignored: attributes.iter().any(|a| path_of(a) == "ignore"),
+        })
+    });
+    marks.collect()
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -53,33 +116,49 @@ fn sources(folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
+/// What the comparison found.
+struct Report {
+    /// Scenarios whose tests are all ignored.
+    not_carried_out: Vec<String>,
+    /// Every disagreement between the document and the tests.
+    problems: Vec<String>,
+}
+
 /// Compares the document under `root` with the marks in `root/crates`.
-/// Returns every disagreement; an error means something could not be read.
-fn check(root: &Path) -> Result<Vec<String>, String> {
+/// An error means that something could not be read.
+fn check(root: &Path) -> Result<Report, String> {
     let document = read(&root.join(DOCUMENT))?;
     let scenarios: Vec<_> = headings(&document).collect();
     let mut files = Vec::new();
     sources(&root.join("crates"), &mut files)?;
     files.sort();
-    let mut tested = BTreeSet::new();
+    // Each marked name, and whether one of its tests runs.
+    let mut tested = BTreeMap::new();
     let mut problems = Vec::new();
     for path in &files {
         let shown = path.strip_prefix(root).unwrap_or(path).display();
-        for (line, mark) in marks(&read(path)?) {
-            if !scenarios.iter().any(|(_, name)| *name == mark) {
+        for mark in marks(&read(path)?) {
+            let (line, name) = (mark.line, mark.name);
+            if !scenarios.iter().any(|(_, scenario)| *scenario == name) {
                 problems.push(format!(
-                    "{shown}:{line}: no scenario `{mark}` in {DOCUMENT}"
+                    "{shown}:{line}: no scenario `{name}` in {DOCUMENT}"
                 ));
             }
-            tested.insert(mark.to_string());
+            *tested.entry(name.to_string()).or_insert(false) |= !mark.ignored;
         }
     }
+    let mut not_carried_out = Vec::new();
     for (line, name) in scenarios {
-        if !tested.contains(name) {
-            problems.push(format!("{DOCUMENT}:{line}: scenario `{name}` has no test"));
+        match tested.get(name) {
+            Some(true) => {}
+            Some(false) => not_carried_out.push(name.to_string()),
+            None => problems.push(format!("{DOCUMENT}:{line}: scenario `{name}` has no test")),
         }
     }
-    Ok(problems)
+    Ok(Report {
+        not_carried_out,
+        problems,
+    })
 }
 
 /// Runs the command on this repository, or on the tree given as the argument.
@@ -92,15 +171,22 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match check(root) {
-        Ok(problems) if problems.is_empty() => ExitCode::SUCCESS,
-        Ok(problems) => {
-            eprintln!("scenarios: check failed:\n  {}", problems.join("\n  "));
-            ExitCode::FAILURE
-        }
+    let report = match check(root) {
+        Ok(report) => report,
         Err(message) => {
             eprintln!("scenarios: {message}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
         }
+    };
+    if !report.not_carried_out.is_empty() {
+        let names = report.not_carried_out.join("\n  ");
+        println!("scenarios not carried out:\n  {names}");
+    }
+    if report.problems.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        let problems = report.problems.join("\n  ");
+        eprintln!("scenarios: check failed:\n  {problems}");
+        ExitCode::FAILURE
     }
 }
