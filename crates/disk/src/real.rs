@@ -103,7 +103,10 @@ fn open_file(place: &Place, for_writing: bool) -> io::Result<File> {
 /// this folder, even if another one or a link has its name by now.
 #[cfg(unix)]
 mod system {
-    use std::os::fd::{AsFd, OwnedFd};
+    use std::{
+        ffi::CStr,
+        os::fd::{AsFd, BorrowedFd, OwnedFd},
+    };
 
     use rustix::{
         fs::{
@@ -202,18 +205,33 @@ mod system {
         while let Some(entry) = folder.read() {
             let entry = entry?;
             let name = entry.file_name();
-            let kind = match entry.file_type() {
-                // The file system does not tell.
-                FileType::Unknown => look(folder.fd()?, name)?,
-                told => told,
+            let Some(kind) = listed_kind(folder.fd()?, name, entry.file_type())? else {
+                continue;
             };
             match name.to_str() {
                 Ok("." | "..") => {}
-                Ok(name) => found.push((name.to_string(), node_kind(kind))),
+                Ok(name) => found.push((name.to_string(), kind)),
                 Err(_) => found.push((name.to_string_lossy().into_owned(), NodeKind::Other)),
             }
         }
         Ok(found)
+    }
+
+    /// `told` is what the listing says. Where the file system says nothing, this looks
+    /// at the name; `None` if it is gone by now.
+    pub fn listed_kind(
+        folder: BorrowedFd,
+        name: &CStr,
+        told: FileType,
+    ) -> io::Result<Option<NodeKind>> {
+        let kind = match told {
+            FileType::Unknown => match look(folder, name) {
+                Err(Errno::NOENT) => return Ok(None),
+                seen => seen?,
+            },
+            told => told,
+        };
+        Ok(Some(node_kind(kind)))
     }
 
     pub fn create_dir(place: &Place) -> io::Result<()> {
@@ -653,6 +671,31 @@ mod tests {
         // The same for a folder that is flushed.
         system::open_folder(&folder).unwrap_err();
         system::open_folder(&pipe).unwrap_err();
+    }
+
+    /// Not every file system tells in the listing what has a name.
+    #[cfg(unix)]
+    #[test]
+    fn file_that_vanishes_while_listed_is_skipped() {
+        use rustix::fs::FileType;
+        use std::os::fd::AsFd;
+        let dir = TempDir::new();
+        let disk = RealDisk::new(dir.path());
+        disk.create("file", b"").unwrap();
+        disk.create_dir("folder").unwrap();
+        std::os::unix::fs::symlink("file", dir.path().join("link")).unwrap();
+        let folder = File::open(dir.path()).unwrap();
+        let kind = |name, told| system::listed_kind(folder.as_fd(), name, told).unwrap();
+        assert_eq!(kind(c"gone", FileType::Unknown), None);
+        let names = [c"file", c"folder", c"link"];
+        let kinds = [NodeKind::File, NodeKind::Directory, NodeKind::Other];
+        assert_eq!(
+            names.map(|name| kind(name, FileType::Unknown)),
+            kinds.map(Some)
+        );
+        // Otherwise the listing is enough.
+        let told = kind(c"gone", FileType::Directory);
+        assert_eq!(told, Some(NodeKind::Directory));
     }
 
     /// A program that is just being started has a copy of every open file, and with
