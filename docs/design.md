@@ -1739,3 +1739,88 @@ them.
   "Recovery".
 - **The interfaces of Kamori:** Capsella has its own, see the section "Platforms
   and autofill".
+
+## Quality
+
+Every important guarantee is checked by something besides the author of the
+code: a second implementation, test vectors, fuzzing and an outside
+cryptographer.
+
+### Checks
+
+- **Specification before code.** `docs/format.md` describes every byte. A change
+  of the format or the cryptography starts with it.
+- **Two implementations.** `format-ref` is written from the specification
+  separately, without access to the code of `format`. Both are compared on
+  vectors, and the vectors are recomputed by a program in Python.
+- **Cryptography.** Each algorithm is compared with official vectors: NIST for
+  ML-KEM and ML-DSA, the IETF draft for X-Wing, the RFCs for the rest.
+- **Protocol model.** Merging, snapshots, cleanup, access change and a new
+  device are first checked on a small program without cryptography: events go in
+  random order, and the cloud folder loses uploads. Checked separately are two
+  snapshots at once, a device after half a year of silence and a vault with two
+  members, one of whom was excluded.
+- **Merging.** Random sets of edits in any order of delivery give one and the
+  same vault.
+- **Failures.** A write is cut off at every step on a test disk, and not one
+  confirmed edit is lost.
+- **Hostile storage.** A test storage rolls back, hides, reorders and
+  substitutes files. The device notices everything that the threat model
+  promises.
+- **Same behavior of storage.** A folder, WebDAV, S3 and cloud APIs pass one
+  common test suite.
+- **Settings.** Each setting from the list is in the command line and the help,
+  and all except the three technical ones are in the app too.
+- **Fuzzing** of all parsers every night.
+- **Recovery.** Every scenario from the section "Recovery" is carried out by a
+  test on a clean directory.
+
+### Development rules
+
+1. **Small parts.** One merge request solves one task, usually up to 300 changed
+   lines. Tests, vectors and exact copies of others' code are not part of this
+   number.
+2. **A commit is a finished step:** it builds and passes the tests. Requests are
+   merged without squashing commits, so that the history keeps the steps.
+3. First a failing test, then code.
+4. Documentation changes in the same request as the behavior. It is in `docs/`
+   and is written in English.
+5. Ready libraries instead of our own primitives. Exact versions for
+   cryptographic dependencies.
+6. Changes in `crypto`, `format` and `vault` pass two independent reviews.
+7. Secret types are not copied and not printed. The logs of the program hold no
+   contents of entries.
+8. `cargo-deny` forbids network crates in the agent. Sync has no vault keys and
+   no `crypto` crate; cryptography is needed there only for TLS, SSH, signing of
+   S3 requests and cloud sign-in.
+9. A release build does not pass until the format is frozen. The technique is
+   taken from Clatra.
+
+### Release
+
+- One release signing key is on a YubiKey. The second, ML-DSA-65, is kept
+  offline. There are no keys in CI. The builds of the agent and the CLI for
+  Linux are reproducible.
+- An update is checked for and downloaded by the sync process, and both
+  signatures are checked by the agent. The search for updates can be turned off,
+  the signature check cannot.
+- Until the outside cryptographic review of the format, nobody but the author of
+  the project uses the product, and it never holds the only copy of a password.
+- Slint is used under GPLv3 together with the app under GPL-3.0.
+- An agreement with contributors from outside is ready before the first pull
+  request from outside. Without it the license cannot be changed.
+
+### Target figures
+
+These are goals for development, not measurements and not limits in the program.
+
+| What | Goal |
+| --- | --- |
+| Unlocking with a password on a computer | up to 1.5 s |
+| Unlocking with biometrics | up to 0.3 s |
+| Filling a password in a browser | no more than two actions |
+| Saving a new password | one action where the browser or the system offers to save |
+| Creating a vault together with a recovery sheet | up to 5 minutes |
+| Connecting a second device by QR code | up to 2 minutes, not counting installation and the cloud sign-in |
+| Search over 10,000 entries | up to 50 ms |
+| Memory of the iOS autofill module | up to 60 MB with 10,000 entries, without counting Argon2id; the usual unlock in the module is by biometrics |
