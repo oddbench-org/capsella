@@ -39,7 +39,7 @@ Each item names a file here and repeats every provenance line in it.
 
   `// From oddbench-org/clatra crates/storage/src/disk.rs#L1-L704 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.`
 
-- `crates/disk/src/testing.rs`: the whole file.
+- `crates/disk/src/testing.rs`: the whole file was a copy.
 
   `// From oddbench-org/clatra crates/storage/src/testing.rs#L1-L971 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.`
 
@@ -50,6 +50,10 @@ Each item names a file here and repeats every provenance line in it.
 - `crates/disk/tests/real.rs`: the tests of that file that need only the interface.
 
   `// From oddbench-org/clatra crates/storage/src/disk.rs#L1-L704 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.`
+
+- `crates/disk/tests/testing.rs`: the tests of that file.
+
+  `// From oddbench-org/clatra crates/storage/src/testing.rs#L1-L971 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.`
 
 ## Permissions
 

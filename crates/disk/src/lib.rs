@@ -2,6 +2,8 @@
 //! storage in a folder need, and what each of them promises.
 
 mod real;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
