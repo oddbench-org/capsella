@@ -57,6 +57,10 @@ impl Sample {
         fs::write(path, text).expect("cannot write a file");
     }
 
+    fn remove(&self, file: &str) {
+        fs::remove_file(self.0.join(file)).expect("cannot remove a file");
+    }
+
     fn read(&self, file: &str) -> String {
         fs::read_to_string(self.0.join(file)).expect("cannot read a file")
     }
@@ -418,4 +422,105 @@ fn license_follows_the_folder() {
     sample.commit("clatra");
     sample.list(&[("crates/format/src/cbor.rs", &line)]);
     sample.fails(&["format/src/cbor.rs:1: the license of the source is not in `Sources`"]);
+}
+
+/// Later commits may change the code, move it and split it, as long as the
+/// line goes along. The first one may not differ in a single byte.
+#[test]
+fn copy_is_compared_at_its_commit() {
+    let sample = Sample::new("compared");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let (file, new) = ("crates/format/src/cbor.rs", "crates/format/src/cbor/new.rs");
+    let text = sample.read(CBOR);
+    sample.write(CBOR, &text.replace("to_be_bytes", "to_le_bytes"));
+    sample.commit("capsella");
+    sample.write(CBOR, &format!("mod new;\n\n{line}\npub fn one() {{}}\n"));
+    sample.write(
+        &format!("capsella/{new}"),
+        &format!("{line}\nfn two() {{}}\n"),
+    );
+    sample.list(&[(file, &line), (new, &line)]);
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    let whole = sample.line("clatra crates/core/src/cbor.rs#L1-L7");
+    let changed = source_text().replace("Numbers", "Numbers ");
+    sample.write(&format!("capsella/{new}"), &format!("{whole}\n{changed}"));
+    sample.list(&[(file, &line), (new, &whole)]);
+    sample.commit("capsella");
+    let commit = sample.git("capsella", &["rev-parse", "HEAD"]);
+    let wrong = format!(
+        "{new}:1: not an exact copy: L1 of the source differs at {new}:1 in commit {}: \
+         rewrite that commit, because a later repair does not count",
+        commit.trim()
+    );
+    sample.fails(&[&wrong]);
+
+    // What came as another text stays another text.
+    sample.write(
+        &format!("capsella/{new}"),
+        &format!("{whole}\n{}", source_text()),
+    );
+    sample.commit("capsella");
+    sample.fails(&[&wrong]);
+}
+
+/// White space counts, and so does the second file of a commit.
+#[test]
+fn every_byte_of_every_copy_is_compared() {
+    let sample = Sample::new("every-byte");
+    let of = |lines: &str| sample.line(&format!("clatra crates/core/src/cbor.rs{lines}"));
+    let mut copies = vec![("crates/format/src/cbor.rs", of("#L3-L5"))];
+    let mut expected = Vec::new();
+    let start = "//! Numbers.\n\npub fn uint(value: u64) -> [u8; 8] {\n".to_string();
+    for (file, lines, text, differs) in [
+        ("indent.rs", "#L3-L4", CODE.replace("    ", "\t"), "L4"),
+        ("end.rs", "#L7-L7", "fn other() {}".to_string(), "L7"),
+        ("blank.rs", "#L5-L7", "}\nfn other() {}\n".to_string(), "L6"),
+        ("one.rs", "#L1-L3", start.clone(), ""),
+        ("two.rs", "#L1-L3", start.replace("u64", "u32"), "L3"),
+    ] {
+        let line = of(lines);
+        sample.write(&format!("capsella/{file}"), &format!("{line}\n{text}"));
+        copies.push((file, line));
+        if !differs.is_empty() {
+            expected.push(format!(
+                "exact copy: {differs} of the source differs at {file}:1 "
+            ));
+        }
+    }
+    let copies: Vec<_> = copies
+        .iter()
+        .map(|(file, line)| (*file, line.as_str()))
+        .collect();
+    sample.list(&copies);
+    sample.commit("capsella");
+    let expected: Vec<_> = expected.iter().map(String::as_str).collect();
+    sample.fails(&expected);
+}
+
+/// A file may be moved in the commit that brings a copy into it, and one with a
+/// provenance line may go away.
+#[test]
+fn moved_and_deleted_files_are_no_obstacle() {
+    let sample = Sample::new("moved");
+    let first = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L7-L7");
+    let new = "crates/format/tests/new.rs";
+    let own: String = (0..40)
+        .map(|n| format!("const N{n}: u8 = {n};\n"))
+        .collect();
+    sample.write("capsella/crates/format/tests/old.rs", &own);
+    sample.commit("capsella");
+    sample.remove("capsella/crates/format/tests/old.rs");
+    let text = format!("{own}\n{line}\nfn other() {{}}\n");
+    sample.write(&format!("capsella/{new}"), &text);
+    sample.list(&[("crates/format/src/cbor.rs", &first), (new, &line)]);
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    sample.remove(CBOR);
+    sample.list(&[(new, &line)]);
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
 }

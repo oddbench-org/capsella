@@ -1,13 +1,20 @@
-//! Files with borrowed code are listed in `BORROWED.md`, no others are, and the
-//! license of the source allows the code to be there.
+//! Borrowed code is what its provenance line says, `BORROWED.md` lists it, and the
+//! license of the source allows it to be there.
 //!
 //! A provenance line is a comment of its own above the code; `AGENTS.md` shows
 //! the form. A file counts after `git add`.
+//!
+//! In the oldest commit that has the line, the code below it must equal the lines
+//! of the source, which is read from its clone beside this repository. Later
+//! commits may change, move or split the code, but not the line: another line is
+//! another copy. Without that commit or the clone the check fails.
 //!
 //! What the command cannot see:
 //! - borrowed code without a provenance line. A comment that looks like one is
 //!   reported, unless it only names a project, links to it or gives a short hash
 //!   without the name of the organisation;
+//! - whether the code below a line still comes from there, and a second copy under
+//!   a line that came before;
 //! - that `Decisions` says nothing about a copy;
 //! - a provenance line in a Markdown file;
 //! - in a file that is not Rust, a comment that begins with anything but `#`, `//`,
@@ -15,18 +22,21 @@
 //! - that a library brings in a file of a program with `#[path]`;
 //! - lists of words and passwords: `tests/inventory.rs` checks them.
 //!
-//! Not checked yet: whether the code equals the lines that are named, whether a
-//! crate uses it, and the `NOTICE` of the source.
+//! Not checked yet: whether the copy ends where its line says, whether a crate
+//! uses the code, and the `NOTICE` of the source. The `#!` line of a script and the
+//! line about a permission count as code.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-use crate::inventory::{copies, decisions, folder_of, folders, names_source, origin, permitted};
+use crate::inventory::{
+    Source, copies, decisions, folder_of, folders, names_source, origin, permitted,
+};
 use crate::licenses::{APACHE, GPL, GPL_CRATES};
-use crate::links::{markdown, read, tracked};
+use crate::links::{git, markdown, read, tracked};
 use crate::scenarios::split;
 
 /// What begins a comment in a file that is not Rust, at the start of a word.
@@ -74,6 +84,76 @@ pub fn may_enter(to: &str, says: &str, from: &str, permitted: bool) -> bool {
     }
 }
 
+/// What stands below a provenance line.
+fn below(text: &str, number: usize) -> String {
+    text.split_inclusive('\n').skip(number).collect()
+}
+
+/// The commit that brought a provenance line, and what stood below it there, by
+/// its place.
+struct Copy {
+    commit: String,
+    below: Vec<(String, String)>,
+}
+
+/// Every provenance line that a commit brought, with the oldest such commit.
+fn brought(root: &Path) -> Result<BTreeMap<String, Copy>, String> {
+    let log = "log -z --reverse --topo-order --root --no-show-signature --no-renames \
+               --no-textconv --diff-filter=AM --name-only";
+    let mut log: Vec<&str> = log.split_whitespace().collect();
+    log.extend(["--format=commit %H", "-GFrom oddbench-org/"]);
+    let log = git(root, &log)?;
+    let mut copies: BTreeMap<String, Copy> = BTreeMap::new();
+    let mut commit = "";
+    for part in log.split('\0').map(|part| part.trim_start_matches('\n')) {
+        if let Some(hash) = part.strip_prefix("commit ") {
+            commit = hash;
+        } else if !part.is_empty() && !markdown(part) {
+            let text = git(root, &["cat-file", "blob", &format!("{commit}:{part}")])?;
+            for (number, line) in comments(part, &text)? {
+                if origin(line).is_none() {
+                    continue;
+                }
+                let copy = copies.entry(line.to_string()).or_insert_with(|| Copy {
+                    commit: commit.to_string(),
+                    below: Vec::new(),
+                });
+                if copy.commit == commit {
+                    let place = format!("{part}:{number}");
+                    copy.below.push((place, below(&text, number)));
+                }
+            }
+        }
+    }
+    Ok(copies)
+}
+
+/// Compares a copy, as it came, with the lines of the source. These are read
+/// from its clone beside this repository.
+fn compare(root: &Path, source: &Source, copy: Option<&Copy>) -> Result<(), String> {
+    let copy = copy.ok_or("cannot be compared: no commit brings this line")?;
+    let project = source.repository.trim_start_matches("oddbench-org/");
+    let clone = root.join("..").join(project);
+    let file = format!("{}:{}", source.commit, source.path);
+    let text = git(&clone, &["cat-file", "blob", &file])
+        .map_err(|error| format!("cannot be compared with {project}: {error}"))?;
+    let lines = text.split_inclusive('\n').skip(source.first - 1);
+    let named: Vec<&str> = lines.take(source.last - source.first + 1).collect();
+    for (place, below) in &copy.below {
+        let below: Vec<&str> = below.split_inclusive('\n').collect();
+        let same = below.iter().zip(&named).take_while(|(a, b)| a == b).count();
+        if same < named.len() {
+            let line = source.first + same;
+            return Err(format!(
+                "not an exact copy: L{line} of the source differs at {place} in commit {}: \
+                 rewrite that commit, because a later repair does not count",
+                copy.commit
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Every broken rule; an error means that something could not be read.
 fn check(root: &Path) -> Result<Vec<String>, String> {
     let inventory = read(root, "BORROWED.md")?;
@@ -87,6 +167,7 @@ fn check(root: &Path) -> Result<Vec<String>, String> {
         let bytes = bytes.map_err(|error| format!("cannot read {file}: {error}"))?;
         texts.push((file.as_str(), String::from_utf8_lossy(&bytes).into_owned()));
     }
+    let brought = brought(root)?;
     let mut problems = Vec::new();
     let mut here = BTreeSet::new();
     for (file, text) in &texts {
@@ -116,6 +197,9 @@ fn check(root: &Path) -> Result<Vec<String>, String> {
             let next = text.lines().nth(number).unwrap_or_default();
             if source.license != from && permitted && !next.ends_with(PERMITTED) {
                 problems.push(format!("{place}: the next line must be `{PERMITTED}`"));
+            }
+            if let Err(message) = compare(root, &source, brought.get(line)) {
+                problems.push(format!("{place}: {message}"));
             }
         }
     }

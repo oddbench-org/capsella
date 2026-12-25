@@ -40,14 +40,15 @@ impl Source<'_> {
         let (repository, path) = file.split_once(' ')?;
         let (first, last) = lines.split_once("-L")?;
         repository.strip_prefix("oddbench-org/")?;
-        Some(Source {
+        let source = Source {
             repository,
             path,
             first: first.parse().ok()?,
             last: last.parse().ok()?,
             commit,
             license,
-        })
+        };
+        (1 <= source.first && source.first <= source.last).then_some(source)
     }
 }
 

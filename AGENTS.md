@@ -25,6 +25,10 @@ storage), the origin of code or the source of a fact.
   `// From oddbench-org/<repo> <path>#L<first>-L<last> at <commit>, Apache-2.0.`
 
 - The same entry goes into `BORROWED.md`.
+- The line stays as it is when the code below it changes, moves or is split:
+  `cargo xtask borrowed` finds the first commit by it and compares the copy with
+  the source, in a clone beside this repository. A change taken from the source
+  later is another copy, with a line of its own.
 - GPL code never goes into the library crates, which are under Apache-2.0.
 
 ## Upstream changes
