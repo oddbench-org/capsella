@@ -11,6 +11,7 @@
 //!
 //! What the command cannot see:
 //! - a dependency for a platform or processor that `PLATFORMS` does not list;
+//! - a nested crate that is not a member and that no member uses;
 //! - a network crate that `NETWORK` does not name;
 //! - network use through `std`, system calls, foreign libraries or a program
 //!   that is run;
@@ -101,6 +102,8 @@ struct Node<'a> {
     /// The folder of its manifest.
     folder: &'a Path,
     member: bool,
+    /// Taken from a path, not from a registry or git.
+    local: bool,
     /// The ids of its normal and build dependencies.
     deps: Vec<&'a str>,
 }
@@ -147,6 +150,7 @@ fn crates(metadata: &Value) -> Result<Crates<'_>, String> {
             name: text(package, "name")?,
             folder: manifest.parent().ok_or("a manifest is in no folder")?,
             member: members.contains(&package["id"]),
+            local: package["source"].is_null(),
             deps: Vec::new(),
         };
         crates.insert(text(package, "id")?, node);
@@ -185,8 +189,10 @@ fn paths(crates: &Crates, from: &str, forbids: fn(&Node) -> bool) -> Vec<String>
     found
 }
 
-/// The rules would miss a crate that is not a member or has another name, so
-/// every crate folder has to hold a member that is named after it.
+/// The rules would miss a crate that is not a member, has another name or sits
+/// elsewhere. So every crate folder has to hold a member that is named after
+/// it, and members, like any path crate in the workspace folder, have to be in
+/// such folders.
 fn folders(root: &Path, crates: &Crates) -> Result<Vec<String>, String> {
     let mut problems = Vec::new();
     for parent in ["crates", "crates/providers"] {
@@ -221,6 +227,19 @@ fn folders(root: &Path, crates: &Crates) -> Result<Vec<String>, String> {
                 )),
                 Some(_) => {}
             }
+        }
+    }
+    let places = [root.join("crates"), root.join("crates/providers")];
+    for found in crates.values() {
+        let placed = found.folder.parent();
+        let ours = found.member || found.local && found.folder.starts_with(root);
+        if ours && !placed.is_some_and(|p| places.iter().any(|place| place == p)) {
+            let shown = found.folder.strip_prefix(root).unwrap_or(found.folder);
+            problems.push(format!(
+                "{}: in `{}`, not in crates/<folder> or crates/providers/<folder>",
+                found.name,
+                shown.display()
+            ));
         }
     }
     problems.sort();
