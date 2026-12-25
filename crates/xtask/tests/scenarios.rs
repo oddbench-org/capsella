@@ -202,7 +202,7 @@ fn text_in_literals_is_not_a_mark() {
             "const A: &str = \"\\\"\n// scenario: in_a_string\n\";\n",
             "const B: &str = r#\"\"\n// scenario: in_a_raw_string\n\"#;\n",
             "/* /* nested */\n// scenario: in_a_block_comment\n*/\n",
-            "const C: [char; 3] = ['\"', '\\'', 'é'];\n",
+            "const C: [char; 4] = ['\\'', 'é','\"','\\\"'];\n",
             "// scenario: open_vault\n#[test] // [\n#[ignore]\nfn a<'a>() {}\n",
         ),
     );
