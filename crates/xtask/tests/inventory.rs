@@ -257,3 +257,66 @@ fn more_sources_are_judged() {
         );
     }
 }
+
+/// A folder or a file of a source: a row of a table in `Sources`, below the
+/// heading that names the repository and the commit.
+struct Folder<'a> {
+    repository: &'a str,
+    commit: &'a str,
+    path: &'a str,
+    license: &'a str,
+    /// How many tests passed and failed, if anything there runs by itself.
+    tests: Option<(u32, u32)>,
+}
+
+impl Folder<'_> {
+    fn holds(&self, source: &Source) -> bool {
+        let rest = source.path.strip_prefix(self.path);
+        (self.repository, self.commit) == (source.repository, source.commit)
+            && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
+}
+
+fn folders(inventory: &str) -> Vec<Folder<'_>> {
+    let mut source = ("", "");
+    let mut folders = Vec::new();
+    for line in section(inventory, "Sources").lines() {
+        if let Some(title) = line.strip_prefix("### ") {
+            source = title
+                .trim_matches('`')
+                .split_once("` at `")
+                .unwrap_or_else(|| panic!("unclear: {line}"));
+        } else if line.starts_with("| `") {
+            let cells = line.trim_matches('|').split('|');
+            let cells: Vec<&str> = cells.map(|cell| cell.trim().trim_matches('`')).collect();
+            let [path, license, passed, failed, _ignored] = cells[..] else {
+                panic!("not five cells: {line}");
+            };
+            folders.push(Folder {
+                repository: source.0,
+                commit: source.1,
+                path,
+                license,
+                tests: passed.parse().ok().zip(failed.parse().ok()),
+            });
+        }
+    }
+    folders
+}
+
+/// Each source lies in a folder of `Sources` and has the license of the folder.
+/// Where it is code, the tests of the folder passed.
+#[test]
+fn source_tests_are_recorded() {
+    let inventory = inventory();
+    let folders = folders(&inventory);
+    for item in decisions(&inventory) {
+        let source = &item.source;
+        let folder = folders.iter().find(|folder| folder.holds(source));
+        let folder = folder.unwrap_or_else(|| panic!("no folder for {source:?}"));
+        assert_eq!(source.license, folder.license, "{source:?}");
+        let is_code = source.path.ends_with(".rs") || source.path.ends_with(".py");
+        let has_passed = folder.tests.is_some_and(|(ok, bad)| ok > 0 && bad == 0);
+        assert!(has_passed || !is_code, "no passed tests for {source:?}");
+    }
+}
