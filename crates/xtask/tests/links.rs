@@ -160,3 +160,25 @@ fn web_links_are_not_opened() {
     let other = Tree::new("scheme", &[("a.md", "[a](ftp://x.invalid/)\n")]);
     assert_eq!(other.run().0, Some(1));
 }
+
+/// A target on this disk only is as dead as a missing one.
+#[test]
+fn target_outside_repository_is_reported() {
+    let folder = format!("links-{}-outside", std::process::id());
+    let text =
+        format!("[a](../{folder}/a.md) [b](../../{folder}) [c](B.md) [d](local.md) [e](c.md)\n");
+    let tree = Tree::new("outside", &[("a.md", &text), ("b.md", ""), ("c.md", "")]);
+    tree.write("local.md", b"");
+    fs::remove_file(tree.0.join("c.md")).expect("cannot remove a file");
+    tree.git(&["rm", "--quiet", "--cached", "c.md"]);
+    let back = Tree::new(
+        "inside",
+        &[("d/a.md", "[up](..) [b](../d/./a.md) [d](.)\n")],
+    );
+    assert_eq!(back.run(), (Some(0), String::new()));
+
+    let (code, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert_eq!(errors.matches("dead link").count(), 5, "{errors}");
+}

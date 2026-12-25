@@ -62,6 +62,36 @@ fn parse(text: &str) -> Vec<(usize, String)> {
     links
 }
 
+/// Where a link in `file` leads, as git names it; the root is "". `None` if it
+/// leaves the repository.
+fn resolve(file: &str, link: &str) -> Option<String> {
+    let from = file.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let mut parts = Vec::new();
+    for part in from.split('/').chain(link.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Whether git tracks the file or a file in the folder, and it is on the disk
+/// without leading out of `root`. Names are compared with case.
+fn exists(root: &Path, files: &[String], target: &str) -> bool {
+    let listed = target.is_empty()
+        || files.iter().any(|file| {
+            let rest = file.strip_prefix(target);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        });
+    let real = fs::canonicalize(root.join(target));
+    let inside = fs::canonicalize(root).and_then(|root| Ok(real?.starts_with(root)));
+    listed && inside.unwrap_or(false)
+}
+
 fn markdown(file: &str) -> bool {
     Path::new(file)
         .extension()
@@ -72,17 +102,26 @@ fn read(root: &Path, file: &str) -> Result<String, String> {
     fs::read_to_string(root.join(file)).map_err(|error| format!("cannot read {file}: {error}"))
 }
 
+/// Whether the link in `file` leads nowhere.
+fn dead(root: &Path, files: &[String], file: &str, link: &str) -> Result<bool, String> {
+    let target = resolve(file, link).filter(|_| !link.is_empty());
+    let Some(target) = target.filter(|target| exists(root, files, target)) else {
+        return Ok(true);
+    };
+    let _ = target;
+    Ok(false)
+}
+
 /// Checks the links of every tracked Markdown file under `root`.
 fn check(root: &Path) -> Result<(), String> {
     let mut problems = Vec::new();
-    for file in &tracked(root)? {
+    let files = tracked(root)?;
+    for file in &files {
         if !markdown(file) {
             continue;
         }
-        let folder = root.join(file);
-        let folder = folder.parent().unwrap_or(root);
         for (line, link) in parse(&read(root, file)?) {
-            if !external(&link) && !folder.join(&link).exists() {
+            if !external(&link) && dead(root, &files, file, &link)? {
                 problems.push(format!("{file}:{line}: dead link `{link}`"));
             }
         }
