@@ -81,6 +81,16 @@ impl RealDisk {
     }
 }
 
+/// A locked file. Closing it is not enough: a program that is just being started
+/// has a copy of it for a moment, and the lock would last as long.
+struct Locked(File);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Every full flush of this program goes through here. Which drive has failed
 /// is not worth knowing: then nothing that waits for a flush is trusted.
 static FLUSHES: Flushes = Flushes::new();
@@ -251,7 +261,7 @@ impl Disk for RealDisk {
         }
         let file = self.writer(path)?;
         match file.try_lock() {
-            Ok(()) => Ok(Lock::new(file)),
+            Ok(()) => Ok(Lock::new(Locked(file))),
             Err(TryLockError::WouldBlock) => Err(ErrorKind::WouldBlock.into()),
             Err(TryLockError::Error(e)) => Err(e),
         }
@@ -296,6 +306,22 @@ mod tests {
             io::Error::from(rustix::io::Errno::NOTSUP).kind(),
             ErrorKind::Unsupported
         );
+    }
+
+    /// A program that is just being started has a copy of every open file, and with
+    /// it the lock, until it runs.
+    #[test]
+    fn lock_ends_although_its_file_is_open_elsewhere() {
+        let dir = TempDir::new();
+        let path = dir.path().join("l");
+        let file = File::create(&path).unwrap();
+        let copy = file.try_clone().unwrap();
+        file.try_lock().unwrap();
+        let again = File::create(&path).unwrap();
+        again.try_lock().unwrap_err();
+        drop(Locked(file));
+        again.try_lock().unwrap();
+        drop(copy);
     }
 
     /// Not the count of the program: what other tests store would be refused.
