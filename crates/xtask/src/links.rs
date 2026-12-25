@@ -81,7 +81,11 @@ fn parse(text: &str) -> Vec<(usize, String)> {
 /// Where a link in `file` leads, as git names it; the root is "". `None` if it
 /// leaves the repository.
 fn resolve(file: &str, link: &str) -> Option<String> {
-    let from = file.rsplit_once('/').map_or("", |(folder, _)| folder);
+    // A leading slash means the root of the repository, as it does on GitHub.
+    let (from, link) = match link.strip_prefix('/') {
+        Some(rest) => ("", rest),
+        None => (file.rsplit_once('/').map_or("", |(folder, _)| folder), link),
+    };
     let mut parts = Vec::new();
     for part in from.split('/').chain(link.split('/')) {
         match part {
