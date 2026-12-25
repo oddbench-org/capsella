@@ -120,9 +120,8 @@ fn skipped(rest: &[u8]) -> Option<usize> {
 }
 
 /// Splits a source into its code, with comments and literals blanked, and the
-/// comments on lines of their own, each with its offset in the code.
-/// `None` if a comment or literal never ends.
-fn split(source: &str) -> Option<(String, Vec<(usize, &str)>)> {
+/// comments, each with its offset. `None` if a comment or literal never ends.
+pub(crate) fn split(source: &str) -> Option<(String, Vec<(usize, &str)>)> {
     let mut code = source.as_bytes().to_vec();
     let mut comments = Vec::new();
     let mut at = 0;
@@ -132,10 +131,8 @@ fn split(source: &str) -> Option<(String, Vec<(usize, &str)>)> {
             at += 1;
             continue;
         }
-        let mut before = source[..at].rsplit('\n');
-        let own_line = before.next().is_some_and(|text| text.trim().is_empty());
-        if own_line && let Some(comment) = source[at..at + length].strip_prefix("//") {
-            comments.push((at, comment));
+        if source[at..].starts_with("//") || source[at..].starts_with("/*") {
+            comments.push((at, &source[at..at + length]));
         }
         for byte in &mut code[at..at + length] {
             if *byte != b'\n' {
@@ -199,6 +196,9 @@ fn is_test(attribute: &str) -> bool {
 fn marks(source: &str) -> Option<Vec<Mark<'_>>> {
     let (code, comments) = split(source)?;
     let marks = comments.into_iter().filter_map(|(at, comment)| {
+        let mut before = source[..at].rsplit('\n');
+        let own_line = before.next().is_some_and(|text| text.trim().is_empty());
+        let comment = comment.strip_prefix("//").filter(|_| own_line)?;
         let name = comment.trim_start().strip_prefix("scenario:")?.trim();
         let attributes = attributes(&code, at);
         Some(Mark {
