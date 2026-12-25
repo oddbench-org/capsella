@@ -61,10 +61,33 @@ jobs:
       - run: rustc --version
       - run: cargo check --workspace --all-targets --locked
 
+  dependencies:
+    name: Dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Install cargo-deny
+        env:
+          VERSION: 0.22.3
+          SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          name="cargo-deny-$VERSION-x86_64-unknown-linux-musl"
+          file="$RUNNER_TEMP/$name.tar.gz"
+          curl --proto '=https' --tlsv1.2 -sSfL -o "$file" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VERSION/$name.tar.gz"
+          sha256sum "$file"
+          [ "$(sha256sum "$file" | cut -d' ' -f1)" = "$SHA256" ]
+          tar -xzf "$file" -C "$RUNNER_TEMP" --strip-components=1 "$name/cargo-deny"
+      - run: '"$RUNNER_TEMP/cargo-deny" --locked check licenses sources'
+
   # The required check. Every new job must be added to `needs`.
   ci:
     name: CI
-    needs: [linux, macos, windows]
+    needs: [linux, macos, windows, dependencies]
     # A skipped required check counts as passed, so this job must always run.
     if: always()
     runs-on: ubuntu-latest
