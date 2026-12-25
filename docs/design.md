@@ -1467,3 +1467,112 @@ Rules:
    owner compares it.
 6. Does not load site icons and sends nothing to the network.
 7. Does not use prebuilt third-party JavaScript libraries.
+
+### Address matching
+
+A rule is chosen separately for each address in an entry. On import from
+Bitwarden [its rules](https://bitwarden.com/help/uri-match-detection/) are kept.
+Addresses without a rule of their own get the rule from the settings. The import
+screen shows this and lets one choose "site with subdomains" for them: it is the
+default rule in a Bitwarden export.
+
+| Rule | What matches | What for |
+| --- | --- | --- |
+| Site with subdomains | `example.com` and any of its subdomains | One login for all subdomains |
+| **Host name** | The same name and port; an address without a port means the standard port. `www.example.com` and `example.com` count as one name | We recommend it for new entries |
+| Starts with | The same protocol, name and port, and the path starts with the given one | Several services on one name |
+| Exact address | The whole address together with path and parameters | Rare cases |
+| Regular expression | An address that matched the expression | For the experienced, with a warning about the risk |
+| Never | Nothing | Do not offer the entry on this address |
+
+When the app offers to save a new password, the owner sees the address as it
+will go into the entry. One button saves. Another form and editing by hand are
+under the "Change" link. The default form is set in the settings. An example for
+the page `https://login.shop.example.com:8443/auth/signin?next=cart`:
+
+| Form | What will go into the entry | What for |
+| --- | --- | --- |
+| Site domain | `https://example.com` | One login for all subdomains |
+| **Host name** | `https://login.shop.example.com:8443` | We recommend it: short and nothing extra |
+| Address without parameters | `https://login.shop.example.com:8443/auth/signin` | The "Open site" button leads straight to the login page |
+| Full address | Everything, with `?next=cart` and the part after `#` | The login page does not open without parameters |
+
+1. Before saving, the agent checks that the entry will match the page from which
+   it is saved. If not, it offers another matching rule. For example, a site
+   domain needs the rule "site with subdomains".
+2. In the parameters and in the part after `#` there are sometimes one-time
+   codes, for example in a password reset link. So when the full address is
+   chosen, the app shows them and warns.
+3. The protocol is always saved, the port only if it is not standard. A name and
+   password written into the address itself are dropped.
+4. If the form is in a frame of another site, the address of that frame goes
+   into the entry: the password goes there.
+5. If there is already an entry on this site with the same user name, the app
+   offers to update it or to add the address to it, not to create a second one.
+   The previous addresses do not change by themselves.
+6. The address form of an existing entry is changed in its card. After an import
+   many entries can be brought to one form at once: the app shows a "was → will
+   be" list and changes only what is ticked. Addresses with the rules "starts
+   with", "exact address" and "regular expression" do not get into this list.
+7. On Android the system does not report the port and path. So only the first
+   two forms are available there, a saved address means the standard port, and
+   the rule "host name" does not compare ports. Entries with the rules "starts
+   with", "exact address" and "regular expression" are not offered there by
+   themselves; they are chosen in the window of the app.
+
+### Fill on page load
+
+Off by default. The owner can turn it on for chosen entries or for all. Then the
+extension puts in the user name and password as soon as the page has loaded, but
+does not press the login button. Phones have no such setting: there filling
+always starts with a tap.
+
+The price of the convenience: if the site itself is compromised, malicious code
+on the page will get the password without the owner taking part. The app says so
+when it is turned on and asks for the vault password.
+
+Even in the turned-on mode all the conditions must be met:
+
+1. The vault is open, the page is loaded over HTTPS, the address matched by the
+   rule "host name" or "exact address". The other rules do not work here.
+2. The form is on the page itself, not in a frame, and its fields are visible.
+3. Exactly one entry matches. If there are several, the owner chooses.
+4. The entry does not require confirmation: such ones still wait for a touch or
+   biometrics.
+5. It is a login form, not a sign-up or password change form. A TOTP code is not
+   put in by itself.
+6. For one opening of a page each field is filled once: many sites ask for the
+   user name and the password one after the other. If the vault was opened after
+   the page had loaded, filling also happens.
+7. The tab is open in front of the owner now. In background tabs filling waits
+   until they are opened.
+
+The "fill at once" marker is stored in the entry, and the mode itself is enabled
+on each device separately. So a compromised device will not enable it on the
+others.
+
+### Agent
+
+- **Locking:** by time and by events that the owner chooses, see the section
+  "Settings".
+- **Who can address it:** only programs of the same user. On macOS and Windows
+  the agent checks the signature of the program. On Linux there is no reliable
+  check, and the documentation says so.
+- **Frequent handing out:** if many different entries are requested within a
+  short time, by default more than 10 in 5 minutes or more than 40 in a day, the
+  agent asks to confirm that it is the owner. Fill on page load is counted too.
+- **Command line:** gets passwords only after a permission for this terminal
+  window. The permission lasts until the vault is locked. Without it any program
+  of the user would read passwords through our own command. Everything that runs
+  in this window gets the permission, including the install script of someone
+  else's package, and the app warns about this.
+- **Network:** closed to the agent by means of the OS where they exist, not only
+  by a ban on network crates.
+- **Memory:** pages with keys do not get into the swap file, process dumps are
+  forbidden, reading of memory by other programs is closed by the means of each
+  OS.
+- **Clipboard:** cleared after a set time. The item is marked as secret where
+  the OS can do that.
+- **Search** runs in the memory of the agent. Titles and addresses are not
+  written to disk in plaintext, except the list for the iPhone suggestions and
+  AutoFill on macOS.
