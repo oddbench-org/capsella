@@ -8,6 +8,7 @@ use std::fs;
 use std::process::Output;
 
 use common::{Sample, command};
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
 /// The repository that the clone `clatra` beside `capsella` comes from.
 const ORIGIN: &str = "clatra-origin";
@@ -243,4 +244,33 @@ fn an_empty_report_says_how_far_it_looked() {
         output.stdout.is_empty() && errors.contains(&looked),
         "{errors}"
     );
+}
+
+/// The report is a public issue: a name there would be told, and markup would
+/// take effect.
+#[test]
+fn text_of_a_source_takes_no_effect() {
+    let sample = Sample::upstream("markup");
+    // For GitHub a carriage return ends a line.
+    let subject = "Ping @octocat <img src=x> ```\r\r@octocat [a](b)\r# heading";
+    let commit = sample.change(&[COPIED], subject);
+    let report = sample.report();
+
+    let mut code = String::new();
+    let mut in_code = false;
+    for event in Parser::new(&report) {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => in_code = true,
+            Event::End(TagEnd::CodeBlock) => in_code = false,
+            Event::Text(text) if in_code => code.push_str(&text),
+            event => {
+                let outside = format!("{event:?}");
+                let found = ["octocat", "img", "Html", "Link"];
+                let found = found.iter().any(|word| outside.contains(word));
+                assert!(!found, "{outside}: {report:?}");
+            }
+        }
+    }
+    let line = format!("{commit} {}\n  {COPIED}\n", subject.replace('\r', " "));
+    assert_eq!(code, line, "{report:?}");
 }

@@ -109,6 +109,12 @@ fn changes(clone: &Path, project: &str, files: &Files) -> Result<Changes, String
     Ok(changes)
 }
 
+/// A line of the report, in a code block: there GitHub tells nobody that a name
+/// stands there and applies no markup. A carriage return would end the block.
+fn code(text: &str) -> String {
+    format!("    {}\n", text.replace(char::is_control, " "))
+}
+
 fn report(root: &Path) -> Result<String, String> {
     let inventory = read(root, "BORROWED.md")?;
     let decided = upstream(&inventory)?;
@@ -136,9 +142,9 @@ fn report(root: &Path) -> Result<String, String> {
         }
         report += &format!("\n## oddbench-org/{project}\n\n");
         for ((_, commit), (subject, paths)) in changes {
-            report += &format!("    {commit} {subject}\n");
+            report += &code(&format!("{commit} {subject}"));
             for path in paths {
-                report += &format!("      {path}\n");
+                report += &code(&format!("  {path}"));
             }
         }
     }
