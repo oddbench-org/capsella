@@ -39,9 +39,9 @@ const OFFLINE: [&str; 6] = [
 
 /// Crates that open connections or speak a network protocol.
 const NETWORK: &str = "actix-web async-io async-net async-std attohttpc axum curl curl-sys \
-    h2 h3 hickory-resolver hyper isahc lettre minreq mio native-tls object_store opendal \
-    quinn reqwest russh rustls smol socket2 ssh2 suppaftp surf tokio tonic \
-    trust-dns-resolver tungstenite ureq warp";
+    ftp h2 h3 hickory-proto hickory-resolver hyper isahc lettre libp2p libssh2-sys minreq mio \
+    native-tls object_store opendal openssl quiche quinn reqwest russh rustls smol socket2 \
+    ssh2 suppaftp surf tiny_http tokio tonic trust-dns-resolver tungstenite ureq warp";
 
 /// The systems that the program is for, on each processor they are likely to
 /// run on. A dependency for anything else does not count.
