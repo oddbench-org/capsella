@@ -144,3 +144,18 @@ fn attributes_above_the_mark_count() {
     assert_eq!(code, Some(0), "{errors}");
     assert_eq!(output, "scenarios not carried out:\n  open_vault\n");
 }
+
+#[test]
+fn repeated_name_fails() {
+    let tree = Tree::new(
+        "repeated",
+        "### open_vault\n\n### open_vault\n",
+        "// scenario: open_vault\n#[test]\nfn a() {}\n",
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    let expected = "docs/scenarios.md:3: scenario `open_vault` is already at line 1";
+    assert!(errors.contains(expected), "{errors}");
+}
