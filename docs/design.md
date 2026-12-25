@@ -650,12 +650,13 @@ confirmation key.
   from its history are sealed too, and attachments get new keys. Old copies
   remain without the second protection, so the app advises changing the password
   on the site.
-- **Site addresses:** each secret field is sealed in one block together with the
-  entry identifier and the addresses for which it was saved. The agent gives out
-  the field only if the page matched by them too. So a compromised device will
-  not attach an existing password to its own address. A new address can be added
-  at once, but for the previous password it starts to work after confirmation:
-  the app will show who added it and when.
+- **Site addresses:** each secret field is sealed in one block together with
+  the entry identifier and the addresses for which it was saved, each with the
+  rule that was in force then. The agent gives out the field only if the page
+  matched by them too. So a compromised device will not attach an existing
+  password to its own address. A new address can be added at once, but for the
+  previous password it starts to work after confirmation: the app will show who
+  added it and when.
 - **Turning off** confirmation, when it comes from another device, takes effect
   only after confirmation on this one.
 - **A computer without a YubiKey and biometrics** does not open the secret
@@ -1502,11 +1503,15 @@ Rules:
 
 ### Address matching
 
-A rule is chosen separately for each address in an entry. On import from
-Bitwarden [its rules](https://bitwarden.com/help/uri-match-detection/) are kept.
-Addresses without a rule of their own get the rule from the settings. The import
-screen shows this and lets one choose "site with subdomains" for them: it is the
-default rule in a Bitwarden export.
+Each address in an entry can have a rule of its own. On import from Bitwarden
+[its rules](https://bitwarden.com/help/uri-match-detection/) are kept.
+Addresses without a rule of their own get the rule from the settings. The
+import screen shows this and lets one choose "site with subdomains" for them:
+it is the default rule in a Bitwarden export. Changing the rule in the settings
+acts at once on all such addresses, also in entries saved earlier, so the app
+first shows how many entries it concerns. In an entry with confirmation, a
+wider rule lets the earlier password be used on the new addresses only after a
+confirmation.
 
 | Rule | What matches | What for |
 | --- | --- | --- |
