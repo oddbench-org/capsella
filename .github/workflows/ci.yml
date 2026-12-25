@@ -27,6 +27,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - run: cargo xtask borrowed
       # Passes only if the build fails, and fails because of the guard.
       - name: A release build is refused
         run: |
