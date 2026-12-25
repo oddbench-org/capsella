@@ -333,6 +333,8 @@ impl Disk for RealDisk {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::common::TempDir;
 
@@ -390,12 +392,20 @@ mod tests {
     #[test]
     fn every_promised_flush_is_made() {
         let dir = TempDir::new();
-        let disk = RealDisk::new(dir.path());
+        // In an `Arc`: a disk with several owners has to flush as well.
+        let disk = Arc::new(RealDisk::new(dir.path()));
         disk.create("f", b"1").unwrap();
-        for name in ["sync", if cfg!(windows) { "rename" } else { "sync_dir" }] {
-            let flush = || match name {
+        disk.create_dir("d").unwrap();
+        let names: &[_] = if cfg!(windows) {
+            &["sync", "rename"]
+        } else {
+            &["sync", "sync_dir", "sync_dir of the root"]
+        };
+        for name in names {
+            let flush = || match *name {
                 "sync" => disk.sync("f"),
                 "rename" => disk.rename("f", "g"),
+                "sync_dir" => disk.sync_dir("d"),
                 _ => disk.sync_dir(""),
             };
             std::thread::scope(|threads| {
