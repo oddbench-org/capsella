@@ -1,4 +1,4 @@
-//! Files with borrowed code are listed in `BORROWED.md`.
+//! Files with borrowed code are listed in `BORROWED.md`, and no others.
 //!
 //! A provenance line is a comment of its own above the code; `AGENTS.md` shows
 //! the form. A file counts after `git add`.
@@ -12,10 +12,10 @@
 //!   `/*` or `<!--`, and that one of these belongs to a string: it counts;
 //! - lists of words and passwords: `tests/inventory.rs` checks them.
 //!
-//! Not checked yet: what `BORROWED.md` lists although it is not here, the license,
-//! whether the code equals the lines that are named, whether a crate uses it, and
-//! the `NOTICE` of the source.
+//! Not checked yet: the license, whether the code equals the lines that are named,
+//! whether a crate uses it, and the `NOTICE` of the source.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
@@ -58,23 +58,34 @@ fn comments<'a>(file: &str, text: &'a str) -> Result<Vec<(usize, &'a str)>, Stri
 fn check(root: &Path) -> Result<Vec<String>, String> {
     let inventory = read(root, "BORROWED.md")?;
     let listed = copies(&inventory)?;
-    let mut problems = Vec::new();
-    for file in tracked(root)?.iter().filter(|file| !markdown(file)) {
+    let files = tracked(root)?;
+    let mut texts = Vec::new();
+    for file in files.iter().filter(|file| !markdown(file)) {
         let bytes = fs::read(root.join(file));
         let bytes = bytes.map_err(|error| format!("cannot read {file}: {error}"))?;
-        for (number, line) in comments(file, &String::from_utf8_lossy(&bytes))? {
+        texts.push((file.as_str(), String::from_utf8_lossy(&bytes).into_owned()));
+    }
+    let mut problems = Vec::new();
+    let mut here = BTreeSet::new();
+    for (file, text) in &texts {
+        for (number, line) in comments(file, text)? {
+            let place = format!("{file}:{number}");
             if origin(line).is_none() {
                 if names_source(line) {
                     problems.push(format!(
-                        "{file}:{number}: names a source, but not as in AGENTS.md: {line}"
+                        "{place}: names a source, but not as in AGENTS.md: {line}"
                     ));
                 }
                 continue;
             }
-            if !listed.contains(&(file.as_str(), line)) {
-                problems.push(format!("{file}:{number}: not in BORROWED.md: {line}"));
+            here.insert((*file, line));
+            if !listed.contains(&(*file, line)) {
+                problems.push(format!("{place}: not in BORROWED.md: {line}"));
             }
         }
+    }
+    for (file, line) in listed.difference(&here) {
+        problems.push(format!("BORROWED.md: `{file}` has no line {line}"));
     }
     Ok(problems)
 }
