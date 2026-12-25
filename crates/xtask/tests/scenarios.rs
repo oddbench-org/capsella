@@ -346,3 +346,17 @@ fn indented_heading_is_a_scenario() {
     assert_eq!(code, Some(1), "{errors}");
     assert!(errors.contains("`open_vault` has no test"), "{errors}");
 }
+
+#[test]
+fn brackets_inside_an_attribute_do_not_end_it() {
+    let tree = Tree::new(
+        "brackets",
+        "### open_vault\n",
+        "// scenario: open_vault\n#[test]\n#[values([1], [2])]\n#[ignore]\nfn a() {}\n",
+    );
+
+    let (code, output, errors) = tree.run();
+
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(output, "scenarios not carried out:\n  open_vault\n");
+}
