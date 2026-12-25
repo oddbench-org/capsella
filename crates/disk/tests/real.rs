@@ -22,6 +22,17 @@ fn guarantees_hold() {
     check(&RealDisk::shared(for_all.path()), cfg!(windows));
 }
 
+#[test]
+fn missing_root_is_not_made() {
+    let dir = TempDir::new();
+    let root = dir.path().join("gone");
+    for disk in [RealDisk::new(&root), RealDisk::shared(&root)] {
+        assert_eq!(kind(disk.create_dir("")), ErrorKind::NotFound);
+        assert_eq!(kind(disk.create("f", b"1")), ErrorKind::NotFound);
+        assert!(!root.exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn links_are_not_followed() {

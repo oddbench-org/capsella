@@ -443,6 +443,8 @@ mod system {
     pub type Place = PathBuf;
 
     pub fn find(root: &Path, parts: &[&str]) -> io::Result<Place> {
+        // One that is missing is an error for every call, as on Unix.
+        fs::metadata(root)?;
         let mut full = root.to_path_buf();
         for part in parts {
             full.push(part);
