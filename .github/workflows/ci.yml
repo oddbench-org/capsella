@@ -60,6 +60,7 @@ jobs:
       - run: rustup toolchain install
       - run: rustc --version
       - run: cargo check --workspace --all-targets --locked
+      - run: cargo test -p capsella-disk --locked
 
   dependencies:
     name: Dependencies

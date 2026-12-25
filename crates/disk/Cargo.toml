@@ -1,0 +1,16 @@
+[package]
+name = "capsella-disk"
+description = "Writing files without loss, for the local copy and for a storage in a folder"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# A rename that replaces nothing, which the standard library does not have.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rustix = { version = "1.1.7", default-features = false, features = ["std", "fs"] }

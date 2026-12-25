@@ -1,0 +1,118 @@
+//! What the disk of the operating system promises, seen from outside.
+
+mod common;
+
+use std::{
+    io::{self, ErrorKind},
+    sync::Arc,
+};
+
+use capsella_disk::{Disk, NodeKind, RealDisk};
+use common::TempDir;
+
+// From oddbench-org/clatra crates/storage/src/disk.rs#L1-L704 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.
+fn kind<T: std::fmt::Debug>(result: io::Result<T>) -> ErrorKind {
+    result.unwrap_err().kind()
+}
+
+/// What every disk has to do.
+fn check(disk: &dyn Disk) {
+    disk.create_dir("a").unwrap();
+    assert_eq!(kind(disk.create_dir("a")), ErrorKind::AlreadyExists);
+    assert_eq!(kind(disk.create_dir("x/y")), ErrorKind::NotFound);
+    assert_eq!(kind(disk.read("a", 9)), ErrorKind::InvalidInput);
+    disk.create("a/f", b"12345").unwrap();
+    assert_eq!(kind(disk.create("a/f", b"")), ErrorKind::AlreadyExists);
+    assert_eq!(kind(disk.create("x/f", b"")), ErrorKind::NotFound);
+    assert_eq!(disk.read("a/f", 5).unwrap(), b"12345");
+    assert_eq!(kind(disk.read("a/f", 4)), ErrorKind::FileTooLarge);
+    assert_eq!(kind(disk.read("a/g", 4)), ErrorKind::NotFound);
+    assert_eq!(disk.read("a/f", 9).unwrap(), b"12345");
+    assert_eq!(disk.read_at("a/f", 3, 2).unwrap(), b"45");
+    assert_eq!(kind(disk.read_at("a/f", 3, 3)), ErrorKind::UnexpectedEof);
+    disk.write_at("a/f", 4, b"67").unwrap();
+    assert_eq!(kind(disk.write_at("a/g", 0, b"1")), ErrorKind::NotFound);
+    disk.set_len("a/f", 5).unwrap();
+    assert_eq!(disk.read("a/f", 9).unwrap(), b"12346");
+    assert_eq!(disk.len("a/f").unwrap(), 5);
+    disk.create("g", b"old").unwrap();
+    disk.sync("a/f").unwrap();
+    disk.rename("a/f", "g").unwrap();
+    disk.sync_dir("").unwrap();
+    assert_eq!(disk.read("g", 9).unwrap(), b"12346");
+    let mut root = disk.list("").unwrap();
+    root.sort_by(|a, b| a.0.cmp(&b.0));
+    let expected = [("a", NodeKind::Directory), ("g", NodeKind::File)];
+    assert_eq!(root, expected.map(|(n, k)| (n.to_string(), k)));
+    assert_eq!(kind(disk.list("x")), ErrorKind::NotFound);
+    let taken_by_folder = if cfg!(windows) {
+        ErrorKind::PermissionDenied
+    } else {
+        ErrorKind::IsADirectory
+    };
+    assert_eq!(kind(disk.rename("g", "a")), taken_by_folder);
+    disk.create("a/h", b"12").unwrap();
+    assert_eq!(
+        kind(disk.rename_new("a/h", "g")),
+        ErrorKind::AlreadyExists,
+        "nothing is replaced"
+    );
+    assert_eq!(kind(disk.rename_new("a/h", "a")), ErrorKind::AlreadyExists);
+    assert_eq!(kind(disk.rename_new("a/i", "h")), ErrorKind::NotFound);
+    disk.rename_new("a/h", "h").unwrap();
+    assert_eq!(disk.read("h", 9).unwrap(), b"12");
+    assert_eq!(kind(disk.sync("a/h")), ErrorKind::NotFound);
+    // Windows has nothing to flush for a folder.
+    #[cfg(unix)]
+    assert_eq!(kind(disk.sync_dir("x")), ErrorKind::NotFound);
+    disk.rename("h", "a/h").unwrap();
+    disk.remove_file("a/h").unwrap();
+    assert_eq!(kind(disk.lock("x/l")), ErrorKind::NotFound);
+    let lock = disk.lock("a/l").unwrap();
+    let other = disk.lock("a/m").unwrap();
+    assert_eq!(kind(disk.lock("a/l")), ErrorKind::WouldBlock);
+    drop(lock);
+    let lock = disk.lock("a/l").unwrap();
+    assert_eq!(kind(disk.lock("a/l")), ErrorKind::WouldBlock);
+    drop((lock, other));
+    disk.remove_file("a/l").unwrap();
+    disk.remove_file("a/m").unwrap();
+    disk.create_private_dir("p").unwrap();
+    assert_eq!(kind(disk.create_private_dir("p")), ErrorKind::AlreadyExists);
+    disk.create_private("p/f", b"1").unwrap();
+    let again = disk.create_private("p/f", b"");
+    assert_eq!(kind(again), ErrorKind::AlreadyExists);
+    assert_eq!(disk.read("p/f", 9).unwrap(), b"1");
+    for path in ["..", "../g", "/g", "./g", "a//g", "c:g", "..\\g"] {
+        assert_eq!(kind(disk.read(path, 9)), ErrorKind::InvalidInput, "{path}");
+    }
+}
+
+#[test]
+fn guarantees_hold() {
+    let dir = TempDir::new();
+    check(&RealDisk::new(dir.path()));
+    let shared = TempDir::new();
+    check(&Arc::new(RealDisk::new(shared.path())));
+}
+
+#[cfg(unix)]
+#[test]
+fn links_are_not_followed() {
+    use std::{fs, os::unix::fs::symlink};
+    let (outside, dir) = (TempDir::new(), TempDir::new());
+    fs::write(outside.path().join("f"), b"secret").unwrap();
+    symlink(outside.path(), dir.path().join("d")).unwrap();
+    symlink(outside.path().join("f"), dir.path().join("f")).unwrap();
+    let disk = RealDisk::new(dir.path());
+    for path in ["d/f", "f"] {
+        assert_eq!(kind(disk.read(path, 9)), ErrorKind::InvalidInput);
+        assert_eq!(kind(disk.write_at(path, 0, b"x")), ErrorKind::InvalidInput);
+        assert_eq!(kind(disk.remove_file(path)), ErrorKind::InvalidInput);
+    }
+    assert_eq!(kind(disk.create("d/new", b"")), ErrorKind::InvalidInput);
+    assert_eq!(kind(disk.list("d")), ErrorKind::InvalidInput);
+    assert_eq!(fs::read(outside.path().join("f")).unwrap(), b"secret");
+    let kinds = disk.list("").unwrap();
+    assert!(kinds.iter().all(|(_, k)| *k == NodeKind::Other));
+}
