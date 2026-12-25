@@ -179,3 +179,91 @@ future changes to the draft will not break the vault.
   Linux the TPM is often not available to an ordinary program; then the secret
   is in the desktop keystore. If there is no keystore either, the secret is in
   an owner-only file, and the app warns about it.
+
+### Unlock methods
+
+| Method | What it opens | Where it works |
+| --- | --- | --- |
+| Password + device secret | Device key: daily work | On this device |
+| Biometrics | Device key | On this device |
+| YubiKey + device secret | Device key: daily work without a long password | On this device; the app offers it when the key is added |
+| Password + device key | Owner key: access change | On this device |
+| Password + YubiKey | Owner key | On any |
+| Password + recovery sheet | Owner key | On any |
+| YubiKey + recovery sheet | Owner key | On any, if the vault has both |
+
+A YubiKey and a sheet are optional: one of them, both or neither. If there is
+neither, the app warns: "If you lose all devices, the vault cannot be
+recovered". While there is only one device, it says it more precisely: "The
+vault opens only here. If this device is lost, reset or replaced, the vault
+cannot be recovered, and a backup will not help". The app shows a line that
+offers to create a sheet or connect a second device; it can be hidden. The vault
+cannot be recovered also when the only YubiKey is lost together with the
+devices, so with it the app advises a second key or a sheet. Whoever does not
+want the vault to be openable without the password creates no sheet and keeps
+two YubiKeys. A forgotten password is changed on a device that still opens, see
+the section "Forgotten password".
+
+Rules:
+
+1. The key of a method = HKDF of two parts in a set order, with a label of its
+   own for each method. The password part comes from Argon2id. The part of a
+   YubiKey, a sheet or a device is a random secret passed through X-Wing for
+   their public key; it is new in every version.
+2. The public owner key is checked against its identifier in the access file. If
+   it does not match, the method did not work.
+3. The methods that open the owner key are stored in the storage as one file.
+   The access file names its hash, so they cannot be replaced one by one.
+4. Before the computation the password is brought to one Unicode form, otherwise
+   the same password would give different keys on different OSes.
+5. The guessing cost is the same for all methods that work on any device, and it
+   is sized for a phone. Only a new version of the program can raise it, during
+   an access change. The local unlock method on each device has a cost of its
+   own. The format also sets an upper bound, 256 MiB of memory: the storage
+   cannot slip in a method too heavy to compute.
+6. Biometrics open a key only where the OS gives it out after the check. Linux
+   has nothing like this: there a fingerprint only lifts the lock until the
+   agent is restarted, and the keys stay in memory all this time. So on Linux it
+   is off by default, and a YubiKey opens the vault instead of a long password.
+   Biometrics work only for the fingerprints and faces that were on the device
+   when it was turned on. If their set has changed, the password opens the
+   vault. A YubiKey, a confirmation on another device or the password together
+   with the sheet allow confirming entries with biometrics again. On Windows the
+   computer PIN will do instead of a fingerprint, and the app says so when it is
+   turned on.
+
+YubiKey:
+
+- Works through FIDO2 `hmac-secret`. The key itself verifies the owner: it asks
+  for its PIN, or for a fingerprint if it has a sensor. Capsella has no PIN of
+  its own. If no PIN is set on the key, the app offers to create one. Two keys
+  are recommended, each with its own methods.
+- The salt is transformed by the rules of WebAuthn PRF. Otherwise
+  [Windows](https://learn.microsoft.com/en-us/windows/win32/api/webauthn/ns-webauthn-webauthn_hmac_secret_salt)
+  and Linux would get different secrets from one key. By the same rules [only
+  the secret that the key gives after verifying the owner is
+  taken](https://www.w3.org/TR/webauthn-3/#prf-extension). The salt can also be
+  passed without the transformation; then a browser could not request the same
+  secret. But then, judging by the documentation, only keys with firmware 5.8
+  and newer would work over a cable on iPhone and iPad. A trial before the
+  specification will confirm the choice.
+- Each role of a YubiKey has its own salt, so the secrets of the roles differ
+  too: unlock methods and signing, confirmation of entries, daily unlock on this
+  device. The secret of the daily unlock does not confirm entries and signs
+  nothing.
+- When a key is added, the app makes sure that without owner verification the
+  key gives a different secret or none at all. An old key that has only one
+  secret is not accepted: its PIN protects nothing.
+- The app offers daily unlock with a YubiKey right when the key is added, on
+  each device separately. It advises a PIN of at least 6 characters. If the key
+  is removed from the vault, the device erases this unlock method.
+- A YubiKey is bound to the domain capsella.oddbench.org. The domain is chosen
+  once and does not change, even if the product is renamed: otherwise every
+  YubiKey would have to be registered anew. In a browser a page of this domain
+  or of its subdomain can request the secret, so no third-party content and no
+  third-party hosting is placed there. In Chrome and Firefox an [extension with
+  access to this
+  domain](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Use_the_web_authn_api)
+  can do it too, and on a computer any program of the user. A YubiKey will not
+  answer without a touch and owner verification, but one cannot tell from it who
+  is asking.
