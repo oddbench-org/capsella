@@ -25,3 +25,12 @@ fn toolchain_is_pinned() {
     assert_eq!(package["edition"].as_str(), Some("2024"));
     assert_eq!(workspace["resolver"].as_str(), Some("3"));
 }
+
+#[test]
+fn lints_deny_unsafe() {
+    let lints = &read("Cargo.toml")["workspace"]["lints"];
+    assert_eq!(lints["rust"]["unsafe_code"].as_str(), Some("deny"));
+
+    let inherited = &read("crates/xtask/Cargo.toml")["lints"]["workspace"];
+    assert_eq!(inherited.as_bool(), Some(true));
+}

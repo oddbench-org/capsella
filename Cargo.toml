@@ -8,3 +8,6 @@ edition = "2024"
 rust-version = "1.100"
 repository = "https://github.com/oddbench-org/capsella"
 publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
