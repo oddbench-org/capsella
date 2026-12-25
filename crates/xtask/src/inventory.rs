@@ -155,14 +155,32 @@ pub fn decisions(inventory: &str) -> Result<Vec<Item<'_>>, String> {
 
 /// What was decided about changes in the sources: each commit with each path. An
 /// item is ``- <carried over or not needed>, `<commit>`: `<path>`, `<path>` ``,
-/// and its reason stands indented below.
+/// and its reason stands indented below. Nothing else may stand in the section.
 pub fn upstream(inventory: &str) -> Result<BTreeSet<(&str, &str)>, String> {
-    let items = section(inventory, "Upstream changes")?.lines();
-    let decided = items.filter_map(change).flat_map(|(commit, paths)| {
-        let paths = paths.into_iter();
-        paths.map(move |path| (commit, path))
-    });
-    Ok(decided.collect())
+    let mut decided = BTreeSet::new();
+    // The item that still waits for its reason.
+    let mut waiting = None;
+    for line in section(inventory, "Upstream changes")?.lines() {
+        let reason = line.strip_prefix("  ").map(str::trim);
+        if line.trim().is_empty() {
+            continue;
+        }
+        // An indented item would pass as a part of the reason above it.
+        if !decided.is_empty() && reason.is_some_and(|reason| !reason.starts_with('-')) {
+            waiting = None;
+            continue;
+        }
+        if let Some(item) = waiting {
+            return Err(format!("BORROWED.md: no reason: {item}"));
+        }
+        let (commit, paths) = change(line).ok_or_else(|| unclear(line))?;
+        decided.extend(paths.into_iter().map(|path| (commit, path)));
+        waiting = Some(line);
+    }
+    match waiting {
+        Some(item) => Err(format!("BORROWED.md: no reason: {item}")),
+        None => Ok(decided),
+    }
 }
 
 /// The commit and paths of one such item.

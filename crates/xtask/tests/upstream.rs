@@ -147,3 +147,41 @@ fn every_change_has_a_decision() {
     ));
     assert_eq!(sample.report(), "");
 }
+
+#[test]
+fn a_decision_that_cannot_be_read_fails() {
+    let sample = Sample::upstream("unreadable");
+    let commit = sample.change(&[COPIED], "Change");
+    let item = format!("- not needed, `{commit}`: `{COPIED}`");
+    let records = sample.0.join("capsella/BORROWED.md");
+    let records = fs::read_to_string(records).expect("cannot read BORROWED.md");
+    let unclear = "BORROWED.md: unclear: ";
+    let bare = "BORROWED.md: no reason: ";
+    for (items, message) in [
+        (format!("{item}\n"), bare),
+        (format!("{item}\n\n{item}\n  A reason.\n"), bare),
+        (format!("{item}\n  \n"), bare),
+        (format!("{item}: in the line\n  A reason.\n"), unclear),
+        (
+            item.replace("not needed", "later") + "\n  A reason.\n",
+            unclear,
+        ),
+        (item.replace("- ", "* ") + "\n  A reason.\n", unclear),
+        (
+            item.replace(&commit, &commit[..12]) + "\n  A reason.\n",
+            unclear,
+        ),
+        (format!("- not needed, `{commit}`\n  A reason.\n"), unclear),
+        (format!("  {item}\n  A reason.\n"), unclear),
+        // It would pass as a part of the reason above it.
+        (format!("{item}\n  A reason.\n  {item}\n"), unclear),
+        ("Some words.\n".to_string(), unclear),
+    ] {
+        sample.write("capsella/BORROWED.md", &format!("{records}{items}"));
+        let output = sample.output();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{items}{errors}");
+        assert!(errors.contains(message), "{items}{errors}");
+        assert!(output.stdout.is_empty(), "{items}");
+    }
+}
