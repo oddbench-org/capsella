@@ -43,11 +43,17 @@ Each item names a file here and repeats every provenance line in it.
 
   `// From oddbench-org/clatra crates/storage/src/testing.rs#L1-L971 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.`
 
+- `crates/disk/tests/check/mod.rs`: what every disk has to do, which was a part of
+  `tests/real.rs`.
+
+  `// From oddbench-org/clatra crates/storage/src/disk.rs#L1-L704 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.`
+
 - `crates/disk/tests/failed_flushes.rs`: the test function, without its end.
 
   `// From oddbench-org/clatra crates/storage/tests/failed_flushes.rs#L13-L32 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.`
 
-- `crates/disk/tests/real.rs`: the tests of that file that need only the interface.
+- `crates/disk/tests/real.rs`: the other tests of that file that need only the
+  interface.
 
   `// From oddbench-org/clatra crates/storage/src/disk.rs#L1-L704 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.`
 
