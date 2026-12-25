@@ -68,6 +68,11 @@ const RULES: &[Rule] = &[
         forbids: sync_or_provider,
         broken: "an offline crate must not depend on sync or a provider",
     },
+    Rule {
+        applies: sync_or_provider,
+        forbids: |to| ["capsella-crypto", "capsella-format"].contains(&to.name),
+        broken: "sync and providers must not depend on crypto or format",
+    },
 ];
 
 /// A crate as the rules see it.

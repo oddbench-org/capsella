@@ -272,3 +272,30 @@ fn vault_does_not_depend_on_sync() {
     let (code, errors) = probe.run();
     assert_eq!(code, Some(0), "{errors}");
 }
+
+/// What talks to a storage never sees keys or the format of the files.
+#[test]
+fn sync_has_no_crypto() {
+    let mut probe = Probe::new("crypto");
+    probe.member("crypto", "");
+    let crypto = r#"capsella-crypto = { path = "../crypto" }"#;
+    probe.member("format", &format!("[dependencies]\n{crypto}\n"));
+    let format = r#"capsella-format = { path = "../format" }"#;
+    probe.member("sync", &format!("[dependencies]\n{format}\n"));
+    let crypto = r#"capsella-crypto = { path = "../../crypto" }"#;
+    probe.member("providers/folder", &format!("[dependencies]\n{crypto}\n"));
+    let format = r#"capsella-format = { path = "../../format" }"#;
+    probe.member("providers/webdav", &format!("[dependencies]\n{format}\n"));
+
+    let (code, errors) = probe.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for path in [
+        "capsella-sync -> capsella-format",
+        "capsella-folder -> capsella-crypto",
+        "capsella-webdav -> capsella-format",
+    ] {
+        let expected = format!("{path}: sync and providers must not depend on crypto or format");
+        assert!(errors.contains(&expected), "{path}: {errors}");
+    }
+}
