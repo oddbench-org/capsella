@@ -18,7 +18,9 @@
 //!   `origin/HEAD` on the old one, and what is new is missed until
 //!   `git remote set-head origin --auto`;
 //! - a merge can be listed beside the commits that it brings;
-//! - a commit subject that is not UTF-8 stops the command.
+//! - a commit subject that is not UTF-8 stops the command;
+//! - the body of an issue holds 65536 characters: the weekly workflow fails on a
+//!   longer report.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
