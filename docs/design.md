@@ -85,6 +85,28 @@ On a computer, separate processes run: only the agent has the keys, and only
 sync has the network. On a phone, the app and the autofill module use the same
 Rust core inside their own processes.
 
+```mermaid
+flowchart LR
+  subgraph computer["Computer: separate processes"]
+    clients["cli, desktop<br>clients of the agent"]
+    extension["extension"]
+    host["browser-host<br>bridge"]
+    agent["agent<br>the only process with the keys"]
+    sync["sync<br>the only process with the network"]
+    clients --> agent
+    extension --> host
+    host --> agent
+  end
+  subgraph phone["Phone"]
+    app["app<br>Rust core inside its process"]
+    autofill["autofill module<br>Rust core inside its process"]
+  end
+  storage[("storage")]
+  sync <-->|sealed files| storage
+  app <-->|sealed files| storage
+  autofill -->|sealed files| storage
+```
+
 ### Parts of the repository
 
 | Crate or folder | What it is responsible for |
@@ -114,6 +136,34 @@ No way into the vault rests on a single secret. Any two of the three things are
 needed: the password, a YubiKey, the recovery sheet. On your own device the
 second thing is the device itself, so there the password, biometrics or a
 YubiKey are enough.
+
+```mermaid
+flowchart LR
+  subgraph here["On this device"]
+    m1["Password + device secret"]
+    m2["Biometrics"]
+    m3["YubiKey + device secret"]
+    m4["Password + device key"]
+  end
+  subgraph any["On any device"]
+    m5["Password + YubiKey"]
+    m6["Password + recovery sheet"]
+    m7["YubiKey + recovery sheet,<br>if the vault has both"]
+  end
+  device["Device key"]
+  owner["Owner key"]
+  m1 --> device
+  m2 --> device
+  m3 --> device
+  m4 --> owner
+  m5 --> owner
+  m6 --> owner
+  m7 --> owner
+  device -->|receives| epoch["Epoch key"]
+  epoch -->|derives| keys["Log and snapshot keys"]
+  owner -->|receives| epoch
+  owner -->|signs| lists["Device list and unlock methods"]
+```
 
 ### Algorithms
 
@@ -267,3 +317,162 @@ YubiKey:
   can do it too, and on a computer any program of the user. A YubiKey will not
   answer without a touch and owner verification, but one cannot tell from it who
   is asking.
+
+### Access change
+
+Changing the password, replacing or removing a YubiKey or a sheet, and removing
+a device are done the same way. Adding a new one can be simpler, see the section
+"A new device, YubiKey or sheet".
+
+1. First the app collects everything it needs from the owner: the password, a
+   YubiKey, a place for the new sheet. The password opens the owner key; if it
+   is forgotten, a YubiKey and the sheet open the key together. If storage is
+   connected, access does not change without a connection to it. Before sending,
+   the agent checks that another device is not changing access, see the section
+   "When a lock is needed".
+2. The agent shows everyone who will get access: devices, YubiKeys, the sheet,
+   with the date and the device that added them. Unlock methods are created only
+   for the ticked ones. Everything that the device being removed has added, by
+   itself or through others, is not ticked by default. At a password change,
+   what was added after the previous change comes first and is not ticked
+   either: the owner ticks their own. If a YubiKey or a sheet is left without a
+   tick, the app says: "It will no longer open the vault" and asks to confirm.
+3. A new owner key, epoch key and unlock methods are created. A new confirmation
+   key is created only when a YubiKey, a sheet or a device with biometrics is
+   removed from access. The vault is written as a new snapshot; the sealed
+   fields of entries with confirmation pass into it byte for byte.
+4. The finished files are first saved on the device. Then the unlock methods,
+   the snapshot and last the access file go to the storage: it names the hashes
+   of the first two and puts the change into effect. Before sending the access
+   file, and on a repeat after a failure too, the device downloads the access
+   files once more. If a new one has appeared, the sending is canceled: the app
+   shows the other change and offers to start over. If there is no new one, the
+   sending is repeated with the same bytes.
+5. The agent reads all three files back from the storage and compares them. Only
+   after this are the previous unlock methods deleted, and previous snapshots
+   and log records are deleted when the other devices have confirmed the new
+   snapshot. For a folder this is not enough: the cloud client may not have sent
+   the new files yet. So there the old data is deleted only when at least one
+   other device has received the new access file, unlock methods and snapshot.
+   If there is no such device, the old data stays whole until one appears.
+
+The new access file is signed by the previous and the new owner keys and by the
+key of the device on which the change was made. It holds the previous epoch keys
+and, if the confirmation key has changed, the previous one too, encrypted with
+the new ones. Access files are never deleted.
+
+Limits that the app tells the owner about:
+
+- The old methods will still open a copy of the vault taken before the change.
+- Whoever had the device and the password could have opened the owner key. So
+  when a lost device is removed, the app offers to change the password too.
+- If there was malware on the device, it could have remembered the secret of a
+  YubiKey or a sheet. Then the app advises a full replacement: every YubiKey is
+  registered anew, and a new sheet is created.
+- Until another device has received the new access file, its edits are available
+  to the removed device.
+- Until the access change is sent, the app keeps in plain sight: "The lost
+  device still has access".
+
+### Access change on other devices
+
+1. A device first downloads the access files and only then sends edits.
+2. Before the password is entered, it writes in one line what has changed, for
+   example "The password was changed on phone X", and offers to enter the
+   password or to press "It wasn't me". Under "Details" everything is visible:
+   devices, YubiKeys, the sheet, the confirmation key and the device that did
+   this, as the accepted access file knows it, who added it and when. This shows
+   a stolen phone too, and a device that a thief connected under someone else's
+   name. If only a YubiKey or a sheet was removed or replaced, no password is
+   needed: the device accepts the change by itself and shows a line for 7 days,
+   for example "YubiKey Blue was removed on laptop X", with the buttons "It was
+   me" and "It wasn't me". Until the password is entered on this device, the
+   change is provisional: the device keeps the previous access file and unlock
+   methods so that the change can be undone.
+3. If a device was removed or the password was changed, it asks for the password
+   and accepts the change only if the password opened the new owner key. Then it
+   seals its local key with the new password too. If the previous password
+   works, the app writes: "The password was not changed". An owner who did
+   change it will understand that the change is forged. The change can be
+   rejected. Then the app offers to remove the device that made it. If the
+   previous password is forgotten and the new one does not open this device, the
+   app says: "The password was changed on another device" and offers to get in
+   with two of the three things or to connect anew with a code. Unsent edits are
+   kept.
+4. Until the password is entered, the device works with its own copy and keeps
+   its edits to itself. The log records of devices that the new access file
+   removes are not applied until the decision. After the password is entered, it
+   seals its edits with the key of the new epoch. Edits whose sending has
+   already begun are sent to the end with the same bytes.
+5. The log records of the remaining devices are always counted, in whatever
+   epoch they are sealed.
+6. The log records of a removed device after the last accepted one are not
+   applied by themselves: the app shows them and asks. If an edit of a remaining
+   device already builds on such a record, the record is counted, but only new
+   vault entries and field values are applied from it at once, except addresses
+   and their matching rules. Everything else waits for the owner's consent.
+   Decisions in it about the records of removed devices are never counted. The
+   owner's answer is written to the log, so the app asks once.
+7. The records of a removed device make nobody wait. The removed device itself
+   erases nothing: it shows who removed it and can issue its own variant of
+   access with a YubiKey or the sheet, or, if the vault has neither, with the
+   password. Otherwise a thief with the password would erase the vault by
+   "removing" all your devices. Such an answer always sets a new password. A
+   device that sees both variants and has not yet accepted either does not
+   choose by itself. It writes: "The device list was changed in two places",
+   shows where and when each was made and whom it removes, and asks for the
+   password only after the owner has chosen. Otherwise the previous password,
+   entered out of habit, would lead it away to the thief.
+
+If access was changed on two devices at once, each stays on its own variant, and
+nothing is deleted until the decision. The app shows the differences. The
+removals from both variants add up. The owner confirms each addition separately.
+A suspicious variant can be discarded as a whole. To reconcile the variants, a
+YubiKey or the sheet is needed: a thief could know the password too. If the
+vault has neither, the owner chooses one variant and connects the devices with
+the other to it anew: they bring their edits with them. Reconciling keeps the
+edits from both variants, and the edits of a discarded variant are not read. A
+variant that only adds something new gives way to an access change: all devices
+accept the latter as usual, and the addition is repeated.
+
+### Which access file is accepted
+
+A device accepts only a file that continues the accepted one and meets the
+conditions below. The rest is rejected without a question. If a rejected file
+was signed by a device from the accepted one, the app reports it. Otherwise it
+is visible only in the vault check. The exception is the answer of a device that
+the accepted file removed: the app reports it once with the line "Removed device
+X changed the device list by itself". If it was the owner who did the removing,
+they choose their own change on the other devices. If it was not the owner, the
+app offers to connect this device anew through X.
+
+1. There are signatures of the previous owner key and of a device from the
+   accepted file. If the change was made on a new device, the second signature
+   is replaced by one from the YubiKey or sheet used to get in on that device.
+2. Without new keys a file can only add a device, biometrics, a YubiKey or a
+   recovery sheet. The unlock methods file changes in this case: the previous
+   methods stay byte for byte, and new ones are accepted only for what was added
+   by this same access file. Other devices check this. Any other difference
+   requires an access change. A device name is set at connection. It does not
+   change afterwards and cannot match the name of another device of the vault.
+3. Only an access file with a signature of a YubiKey or sheet from the accepted
+   one reconciles two variants. On that signature a device also leaves the
+   variant it accepted earlier. If one variant only adds something new and the
+   other changes access, the second is accepted. If both variants only add
+   something new, a YubiKey and a sheet are not needed: the password with which
+   the owner key is opened for signing is enough.
+4. A variant that continues an older file is considered only if a device from
+   the accepted one signed it.
+5. If a device has missed several changes, the signatures are checked on each
+   access file in order, and the password and unlock methods only on the last
+   one: the previous methods are no longer in the storage. If all the missed
+   changes only added something new, the previous methods are compared with the
+   last accepted file. Without the password only a chain is accepted in which
+   each file adds something new or removes or replaces a YubiKey or sheet. The
+   device itself determines what changed by comparing the files: the previous
+   devices with their keys and the list of removed ones must stay the same. If
+   at least one file does something else, the password is needed. Without it
+   there is no way to learn whether the password was changed along the way, so
+   such a change stays provisional. If the password does not work the next time
+   it is entered, the app writes: "The vault password was changed on laptop X
+   together with the YubiKey" and offers "It wasn't me".
