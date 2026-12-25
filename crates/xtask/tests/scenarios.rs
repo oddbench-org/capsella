@@ -276,3 +276,25 @@ fn unreadable_input_fails() {
         fails(tree, "gone");
     }
 }
+
+#[test]
+fn every_problem_is_listed() {
+    let tree = Tree::new(
+        "every-problem",
+        "### open_vault\n### close_vault\n",
+        "// scenario: lost\n#[test]\nfn a() {}\n// scenario: astray\n",
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for expected in [
+        "sample.rs:1: no scenario `lost`",
+        "sample.rs:4: no scenario `astray`",
+        "sample.rs:4: no test follows the mark `astray`",
+        "scenarios.md:1: scenario `open_vault` has no test",
+        "scenarios.md:2: scenario `close_vault` has no test",
+    ] {
+        assert!(errors.contains(expected), "{expected}: {errors}");
+    }
+}
