@@ -26,9 +26,13 @@ fn headings(document: &str) -> impl Iterator<Item = (usize, &str)> {
         let heading = line.trim_start_matches(' ');
         let rest = heading.strip_prefix("###")?;
         // Four spaces or more make a code block, as in the introduction.
-        let is_heading =
-            line.len() - heading.len() < 4 && (rest.is_empty() || rest.starts_with([' ', '\t']));
-        is_heading.then(|| (index + 1, rest.trim()))
+        if line.len() - heading.len() >= 4 || rest.starts_with('#') {
+            return None;
+        }
+        // Without a space the name keeps the `###`, which makes it ill-formed.
+        let spaced = rest.is_empty() || rest.starts_with([' ', '\t']);
+        let name = if spaced { rest } else { heading };
+        Some((index + 1, name.trim()))
     })
 }
 
