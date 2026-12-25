@@ -1,0 +1,69 @@
+# What changed in the sources of borrowed code and has no decision in
+# `BORROWED.md`, kept in one issue.
+#
+# GitHub switches a schedule off after 60 days without activity in the
+# repository, so an issue that is closed or has not changed does not prove that
+# the report ran.
+name: Sources
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+# Two runs at once could each open the issue.
+concurrency:
+  group: sources
+
+jobs:
+  report:
+    name: Changes in the sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Beside this repository, where the command looks for them.
+      - name: Clone the sources
+        run: |
+          for repository in clatra hikae kamori; do
+            git clone --quiet --no-checkout --single-branch \
+              "https://github.com/oddbench-org/$repository" "../$repository"
+          done
+      - run: rustup toolchain install
+      - run: rustc --version
+      - run: cargo xtask upstream > "$RUNNER_TEMP/report.md"
+      # The report has commit subjects of other repositories: it reaches GitHub
+      # as a file, never as a part of a command.
+      #
+      # While there is something to decide, the issue is open with the report,
+      # also if somebody closed it. With nothing left it is closed.
+      - name: Keep the report in one issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          title='Changes in the sources of borrowed code'
+          report="$RUNNER_TEMP/report.md"
+          # Only a workflow of this repository opens issues as this author, so
+          # one that somebody else opens under the title is not taken for it.
+          found=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100&creator=github-actions%5Bbot%5D" \
+            --jq ".[] | select(.title == \"$title\" and .pull_request == null) | \"\(.number) \(.state)\"")
+          read -r number state <<< "$(sort -n <<< "$found" | sed -n 1p)"
+          if [ -s "$report" ]; then
+            if [ -z "$number" ]; then
+              gh issue create --title "$title" --body-file "$report"
+            else
+              if [ "$state" = closed ]; then gh issue reopen "$number"; fi
+              gh issue edit "$number" --body-file "$report"
+            fi
+          elif [ "$state" = open ]; then
+            gh issue edit "$number" --body 'Every change of a borrowed file has a decision in `BORROWED.md`.'
+            gh issue close "$number"
+          fi
