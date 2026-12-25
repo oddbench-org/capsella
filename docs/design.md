@@ -1125,3 +1125,96 @@ folder and SFTP ourselves, SFTP on top of the russh library. Over SFTP, OpenDAL
 writes straight into the final file, and a broken connection can spoil it, and
 it looks for the server key in the system known_hosts file, which a phone does
 not have.
+
+### What is taken from Clatra for storage
+
+From Clatra we take code and experience of working with a folder that another
+program syncs.
+
+| What | Where | How we use it |
+| --- | --- | --- |
+| A narrow disk interface with the guarantees of each operation described | `storage/disk.rs` | A model for `Provider`; the code itself goes into the `disk` crate, which the "local folder" storage uses |
+| A test disk that breaks on a chosen operation | `storage/testing.rs` | The same kind of test storage: a break at every step |
+| A model of a cloud client with conflict copies | `manifest-sim/sync.rs` | Folder tests. The code is under GPL: it is read, not copied, and we write it anew. We add: files leave one at a time in any order, deletions go through but uploads do not |
+| Service files of clients, stubs of files not downloaded, names of partly downloaded ones | `storage/layout.rs` | Not to consider them foreign, lost or spoiled |
+| Names are compared exactly, including case | `storage/layout.rs` | A copy like "name (1)" is not used but is shown in the vault check |
+| A lesson from the fix `f5bb9b3`: an extra file cannot be told from one that has not arrived yet | Clatra history | Nothing is deleted because it looks unneeded. Only what has entered a checked snapshot is deleted, apart from the exceptions in the section "Exchange" |
+| A folder that the client created anew must be written to disk once more | Fix `b30fb45` | The same rule in the "local folder" |
+
+### Why not through "Files" on iOS
+
+A vault is a folder with many files, and not all clouds let one choose a folder.
+
+- **iOS:** Dropbox [answered that choosing a folder is not
+  supported](https://www.dropboxforum.com/t5/Dropbox-API-Support-Feedback/iOS-Document-Picker-greyed-out/td-p/374480).
+  Google Drive and OneDrive [are not available for
+  choosing](https://github.com/dongdongbh/Mindwtr/issues/210), according to
+  reports of users of one of the apps.
+- **Android:** Google Drive [does not give apps access to a
+  folder](https://community.cryptomator.org/t/cryptomator-not-usable-without-webdav-or-not-listed-cloud-storages/11933/16),
+  according to a message on the Cryptomator forum.
+
+The information about choosing a folder is partly old and taken from forums.
+
+The fallback is an "exchange file": the whole contents of the storage as one
+file that can be opened through "Files" from any cloud. Vault files are
+immutable, so two variants of such a file are combined without loss. What is
+already covered by a snapshot or replaced by a new access file does not come
+back on combining. We are not making it now: the storage of the first set
+connects to a phone directly.
+
+### Sync on a phone
+
+- Entries are available at once from the local copy. Changes are downloaded in
+  parallel.
+- An edit leaves at once. While it has not left, the app shows the number of
+  unsent edits.
+- Background checking is turned on in the settings. The OS does not promise when
+  it will run, and the app says so.
+- The autofill module saves a new password into the local copy and at once sends
+  it by itself: it is one small file. If that failed, the app will send it, in
+  the background or at the next opening. While the password is only on this
+  phone, the module reminds of this at every opening.
+- The autofill module has its own log generation. So it and the app cannot
+  create two records with one number.
+- The cloud sign-in goes by OAuth with PKCE if the cloud supports it. The cloud
+  access key is in the OS keystore apart from the vault keys. Its leak does not
+  open the vault but lets one delete files.
+- If the password is needed after an access change, the autofill module goes on
+  filling from its copy until the owner enters it. If biometrics are
+  unavailable, the module asks to open Capsella and enter the password there:
+  the iPhone module does not have enough memory for Argon2id and a large vault
+  together.
+
+### Device memory
+
+A device stores outside the storage: the end of each log, the current access
+file, the last snapshot, the epoch number. By these data it notices tampering.
+
+| What the device saw | What it does |
+| --- | --- |
+| A log is shorter than the known one, but a checked snapshot covers everything missing, and the snapshot itself is in place | Nothing: this is ordinary compaction |
+| The snapshot on which the log rests is not in the storage | Puts it back from its copy and writes about this into the vault check |
+| Records are missing that are not in the snapshot either | Checks once more, then reports a rollback, works with its own copy and offers to put the missing ones back into the storage |
+| A record with a number that is already covered by a snapshot | Does not apply it a second time |
+| A record of another device refers to a record that does not exist | Reports that the storage is not giving something; waits |
+| Two different records with one number | Keeps both branches, reports |
+| Unfamiliar records under its own name appear even after switching to a new generation | Reports and connects anew |
+| A file with a wrong signature or from an unknown author | Does not use it, does not delete it, shows it in the vault check |
+| An old or a second variant of the access file | Stays on the accepted one and reports by the rules of the section "Which access file is accepted" |
+| Its own memory is gone | Reports and connects anew, as a new device |
+| A record of an unknown epoch without an access file, or other devices have long not seen the records of this one | Reports: the storage may be hiding an access change |
+
+An alarm does not block reading passwords and deletes nothing.
+
+### Witness
+
+A device that sees the vault for the first time has nothing to compare with.
+
+- **In the first version:** at connection through an existing device, that
+  device passes the state of the vault itself. At recovery without it, the new
+  device shows the date of the last edit and who made it, and the owner decides
+  whether this is an old copy.
+- **Later:** a separate witness service stores the number and hash of the last
+  state and signs the answer. It does not see the contents. Room for its address
+  and key in the access file is provided from the start.
