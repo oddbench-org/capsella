@@ -90,10 +90,10 @@ pub trait Disk: Send + Sync {
     fn sync_dir(&self, path: &str) -> io::Result<()>;
 
     /// How many flushes of this program have failed so far, on any drive. Such a
-    /// failure can take with it what was only written, and the next flush does not
-    /// tell. So whoever writes asks before that and after the flush, see
-    /// [`none_failed_since`]: the one that failed may have been told to somebody
-    /// else, or to nobody.
+    /// failure can take with it what was only written, and on a file system without
+    /// a journal names too. The next flush does not tell. So whoever writes asks
+    /// before that and after the flush, see [`none_failed_since`]: the one that
+    /// failed may have been told to somebody else, or to nobody.
     ///
     /// This waits for the flushes that are running. If one of them hangs, as on a
     /// network drive that is gone, this hangs too, and then every other flush.
