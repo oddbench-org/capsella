@@ -14,3 +14,8 @@ workspace = true
 [[bin]]
 name = "capsella"
 path = "src/main.rs"
+
+[features]
+# Lets a release build pass while the format is not frozen. It is for trying the
+# code as it is optimised: nothing turns it on by itself.
+unfinished-format = []
