@@ -4,7 +4,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use capsella_xtask::inventory::{Item, Source, decisions, folders, is_hash, section};
+use capsella_xtask::borrowed::may_enter;
+use capsella_xtask::inventory::{
+    Item, Source, decisions, folder_of, folders, is_hash, permitted, section,
+};
 use sha2::{Digest, Sha256};
 
 /// The topics of the design, each with the files that must be judged for it.
@@ -128,7 +131,6 @@ fn every_row_of_the_design_is_listed() {
         }
     }
 
-    let permissions = section(&inventory, "Permissions").unwrap();
     for item in &items {
         let source = &item.source;
         assert!(
@@ -139,15 +141,14 @@ fn every_row_of_the_design_is_listed() {
         assert!(1 <= source.first && source.first <= source.last, "{item:?}");
         // These repositories name their commits by SHA-256.
         assert!(is_hash(source.commit, 64), "not a full hash: {item:?}");
-        // Only the programs may take code under the GPL.
-        let may_take = match source.license {
-            "Apache-2.0" => true,
-            "GPL-3.0-only" => {
-                let permission = format!("- `{} {}`: ", source.repository, source.path);
-                ["cli", "xtask"].contains(&item.goes_to) || permissions.contains(&permission)
-            }
-            _ => false,
+        let permitted = permitted(&inventory, source).unwrap();
+        let license = if permitted {
+            "Apache-2.0"
+        } else {
+            source.license
         };
+        let to = format!("crates/{}/", item.goes_to);
+        let may_take = may_enter(&to, license, source.license, permitted);
         assert!(may_take || item.decision == "anew", "{item:?}");
     }
 }
@@ -181,7 +182,7 @@ fn source_tests_are_recorded() {
     let folders = folders(&inventory).unwrap();
     for item in decisions(&inventory).unwrap() {
         let source = &item.source;
-        let folder = folders.iter().find(|folder| folder.holds(source));
+        let folder = folder_of(&folders, source);
         let folder = folder.unwrap_or_else(|| panic!("no folder for {source:?}"));
         assert_eq!(source.license, folder.license, "{source:?}");
         let is_code = source.path.ends_with(".rs") || source.path.ends_with(".py");

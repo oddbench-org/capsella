@@ -148,6 +148,12 @@ pub fn decisions(inventory: &str) -> Result<Vec<Item<'_>>, String> {
     Ok(items)
 }
 
+/// Whether the owner of the file allowed its release under Apache-2.0.
+pub fn permitted(inventory: &str, source: &Source) -> Result<bool, String> {
+    let item = format!("\n- `{} {}`: ", source.repository, source.path);
+    Ok(section(inventory, "Permissions")?.contains(&item))
+}
+
 /// A folder or a file of a source: a row of a table in `Sources`, below the
 /// heading that names the repository and the commit.
 pub struct Folder<'a> {
@@ -160,11 +166,17 @@ pub struct Folder<'a> {
 }
 
 impl Folder<'_> {
-    pub fn holds(&self, source: &Source) -> bool {
+    fn holds(&self, source: &Source) -> bool {
         let rest = source.path.strip_prefix(self.path);
         (self.repository, self.commit) == (source.repository, source.commit)
             && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     }
+}
+
+/// The folder of the source. A folder inside another one speaks for itself.
+pub fn folder_of<'a>(folders: &'a [Folder], source: &Source) -> Option<&'a Folder<'a>> {
+    let holding = folders.iter().filter(|folder| folder.holds(source));
+    holding.max_by_key(|folder| folder.path.len())
 }
 
 pub fn folders(inventory: &str) -> Result<Vec<Folder<'_>>, String> {
