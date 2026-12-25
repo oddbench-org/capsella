@@ -239,3 +239,36 @@ fn keys_and_network_stay_apart() {
     let (code, errors) = probe.run();
     assert_eq!(code, Some(0), "{errors}");
 }
+
+/// The offline crates reach `sync` and the providers in their tests only.
+#[test]
+fn vault_does_not_depend_on_sync() {
+    let sync = r#"capsella-sync = { path = "../sync" }"#;
+    let folder = r#"capsella-folder = { path = "../providers/folder" }"#;
+    let mut probe = Probe::new("sync");
+    probe.member("sync", "");
+    probe.member("providers/folder", "");
+    probe.member("vault", &format!("[dependencies]\n{sync}\n{folder}\n"));
+    let vault = r#"capsella-vault = { path = "../vault" }"#;
+    probe.member("exchange", &format!("[dependencies]\n{vault}\n"));
+
+    let (code, errors) = probe.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for path in [
+        "capsella-vault -> capsella-sync",
+        "capsella-vault -> capsella-folder",
+        "capsella-exchange -> capsella-vault -> capsella-sync",
+        "capsella-exchange -> capsella-vault -> capsella-folder",
+    ] {
+        let expected = format!("{path}: an offline crate must not depend on sync or a provider");
+        assert!(errors.contains(&expected), "{path}: {errors}");
+    }
+
+    let mut probe = Probe::new("sync-in-tests");
+    probe.member("sync", "");
+    probe.member("providers/folder", "");
+    probe.member("vault", &format!("[dev-dependencies]\n{sync}\n{folder}\n"));
+    let (code, errors) = probe.run();
+    assert_eq!(code, Some(0), "{errors}");
+}
