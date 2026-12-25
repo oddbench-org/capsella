@@ -2,8 +2,20 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use toml::Table;
+
+/// Runs `cargo xtask rules` on a tree; returns its exit code and stderr.
+fn xtask(root: &Path) -> (Option<i32>, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_capsella-xtask"))
+        .arg("rules")
+        .arg(root)
+        .output()
+        .expect("cannot run xtask");
+    let errors = String::from_utf8_lossy(&output.stderr).into_owned();
+    (output.status.code(), errors)
+}
 
 /// `deny.toml` allows these licenses and crates.io, and nothing else.
 #[test]
@@ -48,4 +60,35 @@ fn licenses_and_sources() {
             .expect("cannot look for a file");
         assert!(!found, "{file} adds exceptions");
     }
+}
+
+#[test]
+fn rules_pass_in_this_repository() {
+    let output = Command::new(env!("CARGO_BIN_EXE_capsella-xtask"))
+        .arg("rules")
+        .output()
+        .expect("cannot run xtask");
+
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{message}");
+}
+
+#[test]
+fn unreadable_metadata_is_an_error() {
+    let (code, errors) = xtask(Path::new("/nonexistent"));
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("rules: cargo metadata failed"), "{errors}");
+}
+
+#[test]
+fn extra_arguments_are_a_usage_error() {
+    let output = Command::new(env!("CARGO_BIN_EXE_capsella-xtask"))
+        .args(["rules", "one", "two"])
+        .output()
+        .expect("cannot run xtask");
+
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{message}");
+    assert!(message.contains("usage: cargo xtask rules"), "{message}");
 }
