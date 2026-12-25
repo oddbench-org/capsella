@@ -292,3 +292,13 @@ fn anchor_must_match_a_heading() {
     assert_eq!(errors.matches("dead link").count(), 4, "{errors}");
     assert!(errors.contains("a.md:2: dead link `#gone`"), "{errors}");
 }
+
+#[test]
+fn repeated_headings_are_numbered() {
+    let text = "# A\n## A-1\n## A\n\n[a](#a) [b](#a-1) [c](#a-2)\n";
+    let tree = Tree::new("repeated", &[("a.md", text)]);
+    assert_eq!(tree.run(), (Some(0), String::new()));
+
+    tree.write("a.md", format!("{text}[d](#a-3)\n").as_bytes());
+    assert_eq!(tree.run().0, Some(1));
+}

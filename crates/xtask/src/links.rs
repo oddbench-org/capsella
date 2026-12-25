@@ -56,7 +56,13 @@ fn add_anchor(anchors: &mut Vec<String>, heading: &str) {
     let lower = heading.to_lowercase();
     let base = lower.chars().filter(kept).collect::<String>();
     let base = base.replace(' ', "-");
-    anchors.push(base);
+    // A taken one gets a number.
+    let (mut anchor, mut number) = (base.clone(), 0);
+    while anchors.contains(&anchor) {
+        number += 1;
+        anchor = format!("{base}-{number}");
+    }
+    anchors.push(anchor);
 }
 
 /// What a Markdown file points to, and what in it can be pointed to.
