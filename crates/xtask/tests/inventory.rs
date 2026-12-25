@@ -191,6 +191,23 @@ fn source_tests_are_recorded() {
     }
 }
 
+/// The words of BIP-39 are not under the license of the code around them.
+#[test]
+fn words_have_a_license_of_their_own() {
+    let inventory = inventory();
+    let folders = folders(&inventory).unwrap();
+    for folder in &folders {
+        if ["crates/core", "crates/format-ref"].contains(&folder.path) {
+            let words = format!(
+                "{} {}/src/words/english.txt#L1-L1 at {}, Apache-2.0",
+                folder.repository, folder.path, folder.commit
+            );
+            let words = Source::parse(&words).unwrap();
+            assert_eq!(folder_of(&folders, &words).unwrap().license, "MIT");
+        }
+    }
+}
+
 /// A file of another repository, known by its digest.
 struct Text<'a> {
     source: &'a str,
