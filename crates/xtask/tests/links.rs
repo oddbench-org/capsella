@@ -318,3 +318,9 @@ fn anchor_is_built_from_the_rendered_heading() {
     assert_eq!(errors.matches("a.md:15: dead link").count(), 7, "{errors}");
     assert_eq!(errors.matches("dead link").count(), 7, "{errors}");
 }
+
+#[test]
+fn anchor_keeps_combining_accents() {
+    let tree = Tree::new("accent", &[("a.md", "# e\u{301}\n\n[a](#e%CC%81)\n")]);
+    assert_eq!(tree.run(), (Some(0), String::new()));
+}

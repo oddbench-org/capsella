@@ -52,7 +52,9 @@ fn decode(text: &str) -> String {
 
 /// Adds the anchor GitHub gives to a heading that reads as `heading`.
 fn add_anchor(anchors: &mut Vec<String>, heading: &str) {
-    let kept = |c: &char| c.is_alphanumeric() || " -_".contains(*c);
+    // Combining accents belong to their letters.
+    let kept =
+        |c: &char| c.is_alphanumeric() || " -_".contains(*c) || ('\u{300}'..='\u{36f}').contains(c);
     let lower = heading.to_lowercase();
     let base = lower.chars().filter(kept).collect::<String>();
     let base = base.replace(' ', "-");
