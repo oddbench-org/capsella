@@ -127,3 +127,20 @@ fn mark_without_test_fails() {
     assert!(errors.contains("`open_vault` has no test"), "{errors}");
     assert!(!errors.contains("close_vault"), "{errors}");
 }
+
+#[test]
+fn attributes_above_the_mark_count() {
+    let tree = Tree::new(
+        "above",
+        "### open_vault\n### close_vault\n",
+        concat!(
+            "#[ignore]\n// scenario: open_vault\n#[test]\nfn a() {}\n",
+            "#[test]\n#[should_panic(expected = \"[x]\")]\n// scenario: close_vault\nfn b() {}\n",
+        ),
+    );
+
+    let (code, output, errors) = tree.run();
+
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(output, "scenarios not carried out:\n  open_vault\n");
+}

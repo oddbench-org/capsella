@@ -62,9 +62,20 @@ fn closing(text: &str) -> Option<usize> {
     None
 }
 
-/// The attributes right after `at`, without their brackets.
+/// The attributes right before and right after `at`, without their brackets.
 fn attributes(code: &str, at: usize) -> Vec<&str> {
     let mut found = Vec::new();
+    let mut before = code[..at].trim_end();
+    while before.ends_with(']') {
+        let opening = before.rmatch_indices("#[").map(|(open, _)| open);
+        let mut closed = opening.filter(|open| {
+            let inner = &before[open + 2..];
+            closing(inner) == Some(inner.len() - 1)
+        });
+        let Some(open) = closed.next() else { break };
+        found.push(&before[open + 2..before.len() - 1]);
+        before = before[..open].trim_end();
+    }
     let mut after = code[at..].trim_start();
     while let Some(inner) = after.strip_prefix("#[") {
         let Some(end) = closing(inner) else { break };
