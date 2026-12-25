@@ -34,3 +34,12 @@ fn lints_deny_unsafe() {
     let inherited = &read("crates/xtask/Cargo.toml")["lints"]["workspace"];
     assert_eq!(inherited.as_bool(), Some(true));
 }
+
+/// Unoptimised Argon2id takes seconds instead of a fraction of one.
+#[test]
+fn dependencies_are_optimised_in_tests() {
+    let packages = &read("Cargo.toml")["profile"]["dev"]["package"];
+    for name in ["*", "capsella-crypto"] {
+        assert_eq!(packages[name]["opt-level"].as_integer(), Some(3), "{name}");
+    }
+}

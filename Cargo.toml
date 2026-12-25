@@ -11,3 +11,11 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+
+# Unoptimised Argon2id takes seconds instead of a fraction of one.
+[profile.dev.package."*"]
+opt-level = 3
+
+# Workspace members are not covered by "*".
+[profile.dev.package.capsella-crypto]
+opt-level = 3
