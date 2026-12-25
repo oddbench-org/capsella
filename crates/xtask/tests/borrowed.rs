@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 /// The borrowed lines of a sample. The rest of their file is in `source_text`.
 const CODE: &str = "pub fn uint(value: u64) -> [u8; 8] {\n    value.to_be_bytes()\n}\n";
@@ -121,13 +121,17 @@ impl Sample {
         self.write("capsella/BORROWED.md", &text);
     }
 
-    /// Runs the command; returns its exit code and stderr.
-    fn run(&self) -> (Option<i32>, String) {
-        let output = command(env!("CARGO_BIN_EXE_capsella-xtask"))
+    fn output(&self) -> Output {
+        command(env!("CARGO_BIN_EXE_capsella-xtask"))
             .arg("borrowed")
             .arg(self.0.join("capsella"))
             .output()
-            .expect("cannot run xtask");
+            .expect("cannot run xtask")
+    }
+
+    /// Runs the command; returns its exit code and stderr.
+    fn run(&self) -> (Option<i32>, String) {
+        let output = self.output();
         let errors = String::from_utf8_lossy(&output.stderr).into_owned();
         (output.status.code(), errors)
     }
@@ -739,4 +743,62 @@ fn settings_of_git_do_not_matter() {
     let blob = sample.git("clatra", &["rev-parse", "HEAD:crates/core/src/cbor.rs"]);
     sample.git("clatra", &["replace", blob.trim(), other.trim()]);
     assert_eq!(sample.run(), (Some(0), String::new()));
+}
+
+/// A copy may lack its `mod` line in the commit that brings it, because it often
+/// does not build before it is changed. After that it must be compiled.
+#[test]
+fn copy_is_connected() {
+    let sample = Sample::new("connected");
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let lib = "capsella/crates/format/src/lib.rs";
+    sample.git("capsella", &["reset", "--quiet", "--hard", "HEAD~1"]);
+    let output = sample.output();
+    assert_eq!(output.status.code(), Some(0));
+    let notes = String::from_utf8_lossy(&output.stdout);
+    let expected =
+        "crates/format/src/cbor.rs is in no crate yet: the next commit must add its `mod`";
+    assert!(notes.contains(expected), "{notes}");
+
+    let missing = "crates/format/src/cbor.rs: borrowed, but in no crate: no `mod` leads to it";
+    for text in [
+        "",
+        "// mod cbor;\n/* mod cbor; */\nconst A: &str = \"mod cbor;\";\n",
+        "mod cborg;\nmod cbor { }\nuse cbor;\n",
+        "mod inner { mod cbor; }\n",
+        "mod other;\n",
+    ] {
+        sample.write(lib, &format!("{text}// Changed.\n"));
+        sample.commit("capsella");
+        sample.fails(&[missing]);
+    }
+    sample.write(lib, "/// Numbers.\n#[cfg(unix)]\npub(crate) mod cbor;\n");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+
+    // Files in other places, and the text of the file that has to lead there.
+    let copy = format!("{line}\n{CODE}");
+    for (file, from, text, connected) in [
+        ("src/cbor/new.rs", "src/cbor.rs", "mod new;", true),
+        ("src/new.rs", "src/cbor.rs", "mod new;", false),
+        ("src/journal/mod.rs", "src/lib.rs", "mod journal;", true),
+        ("src/journal/a.rs", "src/journal/mod.rs", "mod a;", true),
+        ("src/lost/a.rs", "src/lost.rs", "mod a;", false),
+        ("tests/a.rs", "src/lib.rs", "", true),
+        ("tests/common/mod.rs", "tests/a.rs", "mod common;", true),
+        ("tests/common/b.rs", "tests/a.rs", "mod b;", false),
+        ("src/bin/a.rs", "src/lib.rs", "", true),
+        ("src/bin/b/main.rs", "src/lib.rs", "", true),
+        ("build.rs", "src/lib.rs", "", true),
+        ("a.rs", "src/lib.rs", "mod a;", false),
+    ] {
+        let folder = "capsella/crates/format";
+        sample.write(&format!("{folder}/{file}"), &copy);
+        let from = format!("{folder}/{from}");
+        let old = fs::read_to_string(sample.0.join(&from)).unwrap_or_default();
+        sample.write(&from, &format!("{old}\n{text}\n"));
+        sample.commit("capsella");
+        let (_, errors) = sample.run();
+        let reported = errors.contains(&format!("format/{file}: borrowed, but in no crate"));
+        assert_eq!(reported, !connected, "{file}: {errors}");
+    }
 }
