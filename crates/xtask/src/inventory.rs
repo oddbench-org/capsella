@@ -1,4 +1,7 @@
-//! Reads `BORROWED.md`: the sources, and what was decided about each file.
+//! Reads `BORROWED.md`: what is copied here, the sources, and what was decided
+//! about each file.
+
+use std::collections::BTreeSet;
 
 fn unclear(line: &str) -> String {
     format!("BORROWED.md: unclear: {line}")
@@ -45,6 +48,32 @@ impl Source<'_> {
             license,
         })
     }
+}
+
+/// Reads a provenance line: `// From <source>.`, or `# From <source>.` in a
+/// script.
+pub fn origin(line: &str) -> Option<Source<'_>> {
+    let text = line.strip_prefix("// From ");
+    let text = text.or_else(|| line.strip_prefix("# From "))?;
+    Source::parse(text.strip_suffix('.')?)
+}
+
+/// What `In this repository` lists: files, each with every provenance line in it.
+pub fn copies(inventory: &str) -> Result<BTreeSet<(&str, &str)>, String> {
+    let mut copies = BTreeSet::new();
+    for item in section(inventory, "In this repository")?
+        .split("\n- ")
+        .skip(1)
+    {
+        let file = item.strip_prefix('`').and_then(|rest| rest.split_once('`'));
+        let (file, _) = file.ok_or_else(|| unclear(item))?;
+        let quoted = item
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('`'));
+        let lines = quoted.filter_map(|line| line.strip_suffix('`'));
+        copies.extend(lines.filter(|l| origin(l).is_some()).map(|l| (file, l)));
+    }
+    Ok(copies)
 }
 
 /// What was decided about one source. The reason stands indented below:
