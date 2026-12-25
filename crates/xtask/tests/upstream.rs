@@ -230,3 +230,17 @@ fn a_history_that_cannot_be_compared_fails() {
     sample.git("", &["clone", "--quiet", "--depth=1", &address, "clatra"]);
     sample.fails(&["cut off, run `git fetch --unshallow`"]);
 }
+
+/// A clone shows what it had at the last fetch, so "nothing" needs a commit.
+#[test]
+fn an_empty_report_says_how_far_it_looked() {
+    let sample = Sample::upstream("how-far");
+    let other = sample.change(&[READ_ONLY], "Change what was only read");
+    let output = sample.output();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    let looked = format!("upstream: clatra: looked up to {other} of 20");
+    assert!(
+        output.stdout.is_empty() && errors.contains(&looked),
+        "{errors}"
+    );
+}

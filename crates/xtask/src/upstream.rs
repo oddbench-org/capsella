@@ -114,7 +114,19 @@ fn report(root: &Path) -> Result<String, String> {
     let decided = upstream(&inventory)?;
     let mut report = String::new();
     for (project, files) in borrowed(&inventory)? {
-        let mut changes = changes(&clone_of(root, project)?, project, &files)?;
+        let clone = clone_of(root, project)?;
+        let tip = git(
+            &clone,
+            &[
+                "log",
+                "-1",
+                "--no-show-signature",
+                "--format=%H of %cs",
+                MAIN,
+            ],
+        )?;
+        eprintln!("upstream: {project}: looked up to {}", tip.trim());
+        let mut changes = changes(&clone, project, &files)?;
         changes.retain(|(_, commit), (_, paths)| {
             paths.retain(|path| !decided.contains(&(commit.as_str(), path.as_str())));
             !paths.is_empty()
