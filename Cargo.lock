@@ -25,6 +25,7 @@ version = "0.1.0"
 name = "capsella-disk"
 version = "0.1.0"
 dependencies = [
+ "capsella-disk",
  "rustix",
 ]
 
