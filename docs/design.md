@@ -599,3 +599,88 @@ app offers to connect this device anew through X.
   variants, and you choose yours.
 - After a recovery without existing devices, the app offers at once to remove
   them and change access.
+
+### Confirmation for an entry
+
+This is an optional protection for the most important entries, for example a
+bank or the main mail. An open vault gives out an ordinary entry at once. An
+entry with confirmation opens only after a YubiKey touch or biometrics, even
+when the vault is already open.
+
+The protection is aimed at malware on a computer: it will not be able to take
+such passwords unnoticed while the vault is open. Confirmation is off by
+default. It can be turned on for any entry.
+
+The title, address and user name stay visible for search. The password, TOTP,
+notes, passkey, attachments and hidden fields are sealed once more with the
+confirmation key.
+
+- **What to confirm with:** a YubiKey, Touch ID, Windows Hello or phone
+  biometrics. In iPhone autofill only biometrics are available, on Linux only a
+  YubiKey.
+- **How long it lasts:** the owner chooses, the same on all systems. By default
+  confirmation is needed every time: it opens one entry, after which the agent
+  erases the key. One can choose 1, 3, 5, 10, 15, 30 or 60 minutes, a time of
+  one's own or an event: until the app is closed, the screen is locked, the
+  device goes to sleep or the vault is locked. All this time such entries are
+  available to malware too. The app says so when the choice is made. At export
+  and at a move to a new vault one confirmation opens all such entries. An
+  access change needs confirmation only if the confirmation key itself changes.
+- **On iPhone** one Face ID check opens both the vault and the chosen entry: the
+  system [allows
+  this](https://developer.apple.com/documentation/security/ksecuseauthenticationcontext).
+- **A new entry without a touch:** such an entry can be added, or a new field
+  value written, at once. It is sealed with the public key.
+- **An existing entry:** when confirmation is turned on, the previous passwords
+  from its history are sealed too, and attachments get new keys. Old copies
+  remain without the second protection, so the app advises changing the password
+  on the site.
+- **Site addresses:** each secret field is sealed in one block together with the
+  entry identifier and the addresses for which it was saved. The agent gives out
+  the field only if the page matched by them too. So a compromised device will
+  not attach an existing password to its own address. A new address can be added
+  at once, but for the previous password it starts to work after confirmation:
+  the app will show who added it and when.
+- **Turning off** confirmation, when it comes from another device, takes effect
+  only after confirmation on this one.
+- **A computer without a YubiKey and biometrics** does not open the secret
+  fields of such entries. The app warns about this when confirmation is turned
+  on. Biometrics of a new device are allowed at connection, with one
+  confirmation on an existing one. Later a YubiKey, a confirmation on another
+  device or the password together with the sheet allows them.
+- **If there is nothing to confirm with,** confirmation cannot be turned on: the
+  vault must have a YubiKey or a device with biometrics. If there is only one
+  such thing or only one is left after a removal, and there is no sheet, the app
+  warns: "Only phone X opens these passwords. If you lose it or change the
+  fingerprints or face, they cannot be opened. Add a sheet, a YubiKey or a
+  second device".
+
+Changing the confirmation key:
+
+- The key changes when a YubiKey, a sheet or a device with biometrics is removed
+  from access. The previous private key is in the new access file, encrypted
+  with the new one. So the sealed fields are not re-encrypted: the old ones stay
+  readable, and new ones are sealed with the new key.
+- If there is nothing to confirm with now, the key stays the previous one, and
+  the app reminds to change it. If there is nothing left at all to open it with,
+  the app says plainly: "These entries can no longer be opened" and offers to
+  create new ones instead. While there is nothing to confirm with, nothing is
+  sealed with this key: a new value cannot be written into such entries, and the
+  setting "New entries with confirmation" does not work.
+- If the vault has a sheet, at recovery the owner key and the sheet together
+  open the confirmation key. At each access change the agent moves this
+  protection to the new owner key. No confirmation is needed for that.
+- A device checks a new confirmation key at the first confirmation: the previous
+  one must be inside. Until then new entries are sealed with the previous public
+  key. If the previous one is not inside, the app reports tampering: a thief
+  could have written such a key in.
+
+Limits:
+
+- A program that reads the agent's memory at the moment of confirmation can get
+  the key to all such entries. The rule "one confirmation, one entry" and the
+  chosen period rest on the agent, not on encryption.
+- On a computer any program of the user can address the YubiKey, and one cannot
+  tell from the key who is asking. Windows shows the program name, but it can be
+  forged. If the program has tricked out both the key's PIN and a touch, the
+  confirmation key opens to it.
