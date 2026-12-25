@@ -72,12 +72,6 @@ impl RealDisk {
         self.open(path, OpenOptions::new().write(true))
     }
 
-    fn create_file(&self, path: &str, content: &[u8], options: &OpenOptions) -> io::Result<()> {
-        let full = self.resolve(path)?;
-        let mut file = options.open(full)?;
-        file.write_all(content)
-    }
-
     /// `renamed` is what an exclusive rename has said.
     fn or_look_first(&self, renamed: io::Result<()>, from: &str, to: &str) -> io::Result<()> {
         match renamed {
@@ -224,29 +218,18 @@ impl Disk for RealDisk {
     }
 
     fn create_dir(&self, path: &str) -> io::Result<()> {
-        fs::create_dir(self.resolve(path)?)
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.recursive(false).create(self.resolve(path)?)
     }
 
     fn create(&self, path: &str, content: &[u8]) -> io::Result<()> {
         let mut options = OpenOptions::new();
-        self.create_file(path, content, options.write(true).create_new(true))
-    }
-
-    // Windows keeps the folder of the state for one user by itself.
-    #[cfg(unix)]
-    fn create_private_dir(&self, path: &str) -> io::Result<()> {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(self.resolve(path)?)
-    }
-
-    #[cfg(unix)]
-    fn create_private(&self, path: &str, content: &[u8]) -> io::Result<()> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut options = OpenOptions::new();
-        let options = options.write(true).create_new(true).mode(0o600);
-        self.create_file(path, content, options)
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let new = options.write(true).create_new(true);
+        new.open(self.resolve(path)?)?.write_all(content)
     }
 
     fn write_at(&self, path: &str, offset: u64, bytes: &[u8]) -> io::Result<()> {

@@ -77,12 +77,6 @@ fn check(disk: &dyn Disk) {
     drop((lock, other));
     disk.remove_file("a/l").unwrap();
     disk.remove_file("a/m").unwrap();
-    disk.create_private_dir("p").unwrap();
-    assert_eq!(kind(disk.create_private_dir("p")), ErrorKind::AlreadyExists);
-    disk.create_private("p/f", b"1").unwrap();
-    let again = disk.create_private("p/f", b"");
-    assert_eq!(kind(again), ErrorKind::AlreadyExists);
-    assert_eq!(disk.read("p/f", 9).unwrap(), b"1");
     for path in ["..", "../g", "/g", "./g", "a//g", "c:g", "..\\g"] {
         check_refused(disk, path);
     }
@@ -241,4 +235,40 @@ fn lock_is_between_programs_and_ends_with_them() {
         sleep(Duration::from_millis(20));
         disk.lock("l").is_ok()
     }));
+}
+
+/// No umask widens the rights. One that takes more away shows that they are there from
+/// the start: a later change of the mode would give them back.
+#[cfg(unix)]
+#[test]
+fn mode_is_600() {
+    use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+    const ROOT: &str = "CAPSELLA_DISK_TEST_MODE";
+    if let Some(root) = env::var_os(ROOT) {
+        // This test, started once more by a shell with another umask.
+        let disk = RealDisk::new(root);
+        disk.create_dir("d").unwrap();
+        disk.create("f", b"1").unwrap();
+        disk.create("next", b"2").unwrap();
+        disk.rename("next", "renamed").unwrap();
+        drop(disk.lock("l"));
+        return;
+    }
+    for umask in [0, 0o277] {
+        let dir = TempDir::new();
+        let run = "umask $0 && exec \"$@\"";
+        let output = Command::new("sh")
+            .args(["-c", run, &format!("{umask:o}")])
+            .arg(env::current_exe().unwrap())
+            .args(["--exact", "mode_is_600"])
+            .env(ROOT, dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        for (name, mode) in [("d", 0o700), ("f", 0o600), ("renamed", 0o600), ("l", 0o600)] {
+            let found = fs::metadata(dir.path().join(name)).unwrap().permissions();
+            let expected = mode & !umask;
+            assert_eq!(found.mode() & 0o7777, expected, "{name}, umask {umask:o}");
+        }
+    }
 }
