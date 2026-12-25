@@ -324,3 +324,20 @@ fn anchor_keeps_combining_accents() {
     let tree = Tree::new("accent", &[("a.md", "# e\u{301}\n\n[a](#e%CC%81)\n")]);
     assert_eq!(tree.run(), (Some(0), String::new()));
 }
+
+#[test]
+fn code_is_not_a_link() {
+    let text = "`[a](x)` ``[b](`x)`` \\` [ok](a.md)\n\n```md\n[c](x)\n~~~\n# Inside\n```\n\
+                \n  ~~~~\n[d](x)\n```\n  ~~~~~\n";
+    let tree = Tree::new("code", &[("a.md", text)]);
+    assert_eq!(tree.run(), (Some(0), String::new()));
+
+    tree.write(
+        "a.md",
+        format!("{text}[e](gone) [f](#inside) ``` `[g](x)\n").as_bytes(),
+    );
+    let (code, errors) = tree.run();
+    assert_eq!(code, Some(1), "{errors}");
+    assert_eq!(errors.matches("dead link").count(), 3, "{errors}");
+    assert!(errors.contains("a.md:13: dead link `gone`"), "{errors}");
+}
