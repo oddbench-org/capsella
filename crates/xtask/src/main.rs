@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 mod licenses;
+mod scenarios;
 
 /// One `cargo xtask` command.
 struct Command {
@@ -12,10 +13,16 @@ struct Command {
 }
 
 /// Every command there is. A new command is one more entry here.
-const COMMANDS: &[Command] = &[Command {
-    name: "licenses",
-    run: licenses::run,
-}];
+const COMMANDS: &[Command] = &[
+    Command {
+        name: "licenses",
+        run: licenses::run,
+    },
+    Command {
+        name: "scenarios",
+        run: scenarios::run,
+    },
+];
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);

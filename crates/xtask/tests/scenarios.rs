@@ -1,0 +1,191 @@
+//! `cargo xtask scenarios`, checked through the built binary on sample trees.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+/// A repository in a temporary folder, removed when dropped.
+struct Tree(PathBuf);
+
+impl Tree {
+    /// A tree with the document and one test file.
+    fn new(name: &str, document: &str, tests: &str) -> Tree {
+        let folder = format!("scenarios-{}-{name}", std::process::id());
+        let tree = Tree(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(folder));
+        fs::create_dir(&tree.0).expect("cannot create the tree");
+        tree.write("docs/scenarios.md", document);
+        tree.write("crates/sample/tests/sample.rs", tests);
+        tree
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let path = self.0.join(file);
+        fs::create_dir_all(path.parent().expect("no parent")).expect("cannot create a folder");
+        fs::write(path, text).expect("cannot write a file");
+    }
+
+    /// Runs the command on the tree; returns its exit code, stdout and stderr.
+    fn run(&self) -> (Option<i32>, String, String) {
+        text(
+            Command::new(env!("CARGO_BIN_EXE_capsella-xtask"))
+                .arg("scenarios")
+                .arg(&self.0)
+                .output()
+                .expect("cannot run xtask"),
+        )
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn text(output: Output) -> (Option<i32>, String, String) {
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn scenario_without_test_fails() {
+    let tree = Tree::new(
+        "no-test",
+        "# Scenarios\n\n### open_vault\n\nGiven a vault.\n\n### close_vault\n",
+        "// scenario: close_vault\n#[test]\nfn close() {}\n",
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    let expected = "docs/scenarios.md:3: scenario `open_vault` has no test";
+    assert!(errors.contains(expected), "{errors}");
+    assert!(!errors.contains("close_vault"), "{errors}");
+}
+
+#[test]
+fn test_without_scenario_fails() {
+    let tree = Tree::new(
+        "no-scenario",
+        "# Scenarios\n\n### open_vault\n",
+        "// scenario: open_vault\n#[test]\nfn a() {}\n\n// scenario: lost\n#[test]\nfn b() {}\n",
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    let expected = "crates/sample/tests/sample.rs:5: no scenario `lost` in docs/scenarios.md";
+    assert!(errors.contains(expected), "{errors}");
+    assert!(!errors.contains("open_vault"), "{errors}");
+}
+
+#[test]
+fn ignored_test_is_reported() {
+    let tree = Tree::new(
+        "ignored",
+        "### open_vault\n### close_vault\n### lock_vault\n### wipe_vault\n",
+        concat!(
+            "// scenario: open_vault\n#[test]\n#[ignore]\nfn a() {}\n",
+            "// scenario: close_vault\n#[ignore = \"slow [1]\"]\n/// Text.\n#[test]\nfn b() {}\n",
+            "// scenario: wipe_vault\n#[test]\n#[ignore =\n    \"slow\"]\nfn c() {}\n",
+            // One test that runs is enough.
+            "// scenario: lock_vault\n#[test]\n#[ignore]\nfn d() {}\n",
+            "// scenario: lock_vault\n#[test]\nfn e() {}\n",
+        ),
+    );
+
+    let (code, output, errors) = tree.run();
+
+    assert_eq!(code, Some(0), "{errors}");
+    let expected = "scenarios not carried out:\n  open_vault\n  close_vault\n  wipe_vault\n";
+    assert_eq!(output, expected);
+}
+
+#[test]
+fn mark_without_test_fails() {
+    let tree = Tree::new(
+        "no-follower",
+        "### open_vault\n### close_vault\n",
+        concat!(
+            "// scenario: open_vault\nfn helper() {}\n#[test]\nfn a() {}\n",
+            "// scenario: close_vault\n#[tokio::test(flavor = \"x\")]\nasync fn b() {}\n",
+            "// scenario: open_vault\n#[cfg(test)]\nmod tests {}\n",
+            "// scenario: open_vault\n",
+        ),
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for line in [1, 8, 11] {
+        let expected = format!("sample.rs:{line}: no test follows the mark `open_vault`");
+        assert!(errors.contains(&expected), "{errors}");
+    }
+    assert!(errors.contains("`open_vault` has no test"), "{errors}");
+    assert!(!errors.contains("close_vault"), "{errors}");
+}
+
+#[test]
+fn attributes_above_the_mark_count() {
+    let tree = Tree::new(
+        "above",
+        "### open_vault\n### close_vault\n",
+        concat!(
+            "#[ignore]\n// scenario: open_vault\n#[test]\nfn a() {}\n",
+            "#[test]\n#[should_panic(expected = \"[x]\")]\n// scenario: close_vault\nfn b() {}\n",
+        ),
+    );
+
+    let (code, output, errors) = tree.run();
+
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(output, "scenarios not carried out:\n  open_vault\n");
+}
+
+#[test]
+fn repeated_name_fails() {
+    let tree = Tree::new(
+        "repeated",
+        "### open_vault\n\n### open_vault\n",
+        "// scenario: open_vault\n#[test]\nfn a() {}\n",
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    let expected = "docs/scenarios.md:3: scenario `open_vault` is already at line 1";
+    assert!(errors.contains(expected), "{errors}");
+}
+
+#[test]
+fn ill_formed_name_fails() {
+    let tree = Tree::new(
+        "ill-formed",
+        "### Open vault\n###\n### open__vault\n### 2nd_vault\n### vault_2\n",
+        concat!(
+            "// scenario: vault_2\n#[test]\nfn a() {}\n",
+            "// scenario: open-vault\n#[test]\nfn b() {}\n",
+            "// scenario:\n#[test]\nfn c() {}\n",
+        ),
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    for place in [
+        "scenarios.md:1",
+        "scenarios.md:2",
+        "scenarios.md:3",
+        "scenarios.md:4",
+        "sample.rs:4",
+        "sample.rs:7",
+    ] {
+        let expected = format!("{place}: ill-formed scenario name");
+        assert!(errors.contains(&expected), "{place}: {errors}");
+    }
+    // Nothing else is said about these names.
+    assert_eq!(errors.lines().count(), 7, "{errors}");
+}
