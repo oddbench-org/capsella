@@ -4,9 +4,14 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-use capsella_settings::{Level, On, Scope, Value, Values, all};
+use capsella_settings::{Level, On, Scope, Setting, Value, Values, all};
 
 const DAY: u64 = 24 * 60 * 60;
+
+fn setting(id: &str) -> &'static Setting {
+    let found = all().iter().find(|setting| setting.id == id);
+    found.unwrap_or_else(|| panic!("no setting `{id}`"))
+}
 
 #[test]
 fn counts_from_the_design() {
@@ -302,4 +307,26 @@ fn recommended_values() {
         // No key is fixed yet, and this is the first version of the list.
         assert_eq!((setting.base_key, setting.since), (None, 1), "{id}");
     }
+}
+
+#[test]
+fn combined_settings_fit() {
+    // "256 records or 1 MiB"
+    let Values::Parts(batching) = setting("batching").values else {
+        panic!("batching is not parts");
+    };
+    let names: Vec<_> = batching.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["gather", "records", "bytes"]);
+    assert!(matches!(batching[0].1, Values::Time { .. }));
+    assert!(matches!(batching[1].1, Values::Number { .. }));
+    assert!(matches!(batching[2].1, Values::Number { .. }));
+
+    // "New entries with confirmation: for chosen types and tags"
+    let Values::Parts(new) = setting("confirm-new").values else {
+        panic!("confirm-new is not parts");
+    };
+    let types = &["login", "note", "card", "identity", "ssh-key", "passkey"];
+    assert_eq!(new[0], ("types", Values::Set(types)));
+    assert!(matches!(new[1], ("tags", Values::Texts { .. })));
+    assert_eq!(new.len(), 2);
 }
