@@ -525,6 +525,63 @@ fn moved_and_deleted_files_are_no_obstacle() {
     assert_eq!(sample.run(), (Some(0), String::new()));
 }
 
+/// More lines than the ones that are named would come in unseen.
+#[test]
+fn copy_ends_where_its_line_says() {
+    let sample = Sample::new("goes-on");
+    let first = sample.line("clatra crates/core/src/cbor.rs#L3-L5");
+    let file = "crates/format/tests/more.rs";
+    for (lines, last) in [("#L1-L4", "L4"), ("#L1-L5", "L5")] {
+        let line = sample.line(&format!("clatra crates/core/src/cbor.rs{lines}"));
+        sample.write(
+            &format!("capsella/{file}"),
+            &format!("{line}\n{}", source_text()),
+        );
+        sample.list(&[("crates/format/src/cbor.rs", &first), (file, &line)]);
+        sample.commit("capsella");
+        let expected = format!("{file}:1: the copy goes on after {last} at {file}:1 in commit ");
+        sample.fails(&[&expected]);
+    }
+
+    // Other code may follow, even if it begins alike.
+    let line = sample.line("clatra crates/core/src/cbor.rs#L3-L4");
+    let code: String = CODE.split_inclusive('\n').take(2).collect();
+    let text = format!("{line}\n{code}}}\n\nfn mine() {{}}\n");
+    sample.write(&format!("capsella/{file}"), &text);
+    sample.list(&[("crates/format/src/cbor.rs", &first), (file, &line)]);
+    sample.commit("capsella");
+    assert_eq!(sample.run(), (Some(0), String::new()));
+}
+
+/// Many files have the same lines around their tests.
+#[test]
+fn common_lines_are_no_sign_of_a_longer_copy() {
+    let sample = Sample::new("common");
+    let file = "crates/format/tests/tested.rs";
+    let tests = |name: &str| {
+        format!(
+            "#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn {name}() {{}}\n}}\n"
+        )
+    };
+    let source = format!("{CODE}\n{}", tests("theirs"));
+    sample.write("clatra/crates/core/src/tested.rs", &source);
+    sample.commit("clatra");
+    sample.remove(CBOR);
+    let test = "    #[test]\n    fn theirs() {}\n}\n";
+    for (lines, text, code) in [
+        ("#L1-L3", format!("{CODE}\n{}", tests("mine")), 0),
+        ("#L9-L10", test.to_string(), 0),
+        ("#L1-L4", source, 1),
+    ] {
+        let line = sample.line(&format!("clatra crates/core/src/tested.rs{lines}"));
+        sample.write(&format!("capsella/{file}"), &format!("{line}\n{text}"));
+        sample.list(&[(file, &line)]);
+        sample.commit("capsella");
+        let (status, errors) = sample.run();
+        assert_eq!(status, Some(code), "{lines}: {errors}");
+    }
+}
+
 /// Without the lines, or the whole hash, nobody can find the source again.
 #[test]
 fn origin_names_the_lines() {

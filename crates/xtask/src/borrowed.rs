@@ -5,9 +5,10 @@
 //! the form. A file counts after `git add`.
 //!
 //! In the oldest commit that has the line, the code below it must equal the lines
-//! of the source, which is read from its clone beside this repository. Later
-//! commits may change, move or split the code, but not the line: another line is
-//! another copy. Without that commit or the clone the check fails.
+//! of the source, which is read from its clone beside this repository, and must not
+//! go on with the next ones. Later commits may change, move or split the code, but
+//! not the line: another line is another copy. Without that commit or the clone the
+//! check fails.
 //!
 //! What the command cannot see:
 //! - borrowed code without a provenance line. A comment that looks like one is
@@ -15,6 +16,7 @@
 //!   without the name of the organisation;
 //! - whether the code below a line still comes from there, and a second copy under
 //!   a line that came before;
+//! - that a copy goes on, if one of the next two lines is changed;
 //! - that `Decisions` says nothing about a copy;
 //! - a provenance line in a Markdown file;
 //! - in a file that is not Rust, a comment that begins with anything but `#`, `//`,
@@ -22,8 +24,7 @@
 //! - that a library brings in a file of a program with `#[path]`;
 //! - lists of words and passwords: `tests/inventory.rs` checks them.
 //!
-//! Not checked yet: whether the copy ends where its line says, whether a crate
-//! uses the code, and the `NOTICE` of the source.
+//! Not checked yet: whether a crate uses the code, and the `NOTICE` of the source.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -133,6 +134,17 @@ fn brought(root: &Path) -> Result<BTreeMap<String, Copy>, String> {
     Ok(copies)
 }
 
+/// The first two lines that tell one file from another: the tests of most begin
+/// alike, and brackets are everywhere.
+fn start<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let common = ["#[cfg(test)]", "mod tests", "use super::*;"];
+    let lines = lines.iter().filter(|line| {
+        let begins = |common: &&str| line.trim_start().starts_with(common);
+        line.contains(char::is_alphanumeric) && !common.iter().any(begins)
+    });
+    lines.take(2).copied().collect()
+}
+
 /// Compares a copy, as it came, with the lines of the source. These are read
 /// from its clone beside this repository.
 fn compare(root: &Path, source: &Source, copy: Option<&Copy>) -> Result<(), String> {
@@ -150,14 +162,20 @@ fn compare(root: &Path, source: &Source, copy: Option<&Copy>) -> Result<(), Stri
     for (place, below) in &copy.below {
         let below: Vec<&str> = below.split_inclusive('\n').collect();
         let same = below.iter().zip(named).take_while(|(a, b)| a == b).count();
-        if same < named.len() {
+        let rest = start(&lines[source.last..]);
+        let problem = if same < named.len() {
             let line = source.first + same;
-            return Err(format!(
-                "not an exact copy: L{line} of the source differs at {place} in commit {}: \
-                 rewrite that commit, because a later repair does not count",
-                copy.commit
-            ));
-        }
+            format!("not an exact copy: L{line} of the source differs")
+        } else if !rest.is_empty() && start(&below[same..]) == rest {
+            format!("the copy goes on after L{}", source.last)
+        } else {
+            continue;
+        };
+        return Err(format!(
+            "{problem} at {place} in commit {}: rewrite that commit, because a later repair \
+             does not count",
+            copy.commit
+        ));
     }
     Ok(())
 }
