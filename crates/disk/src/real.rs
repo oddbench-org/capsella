@@ -300,7 +300,7 @@ impl RealDisk {
 /// An error if a full flush has failed since [`Disk::failed_flushes`] was
 /// `before`. Ask after flushing what was written since then: it can be lost
 /// although that flush has succeeded.
-pub(crate) fn none_failed_since(disk: &impl Disk, before: usize) -> io::Result<()> {
+pub fn none_failed_since(disk: &impl Disk, before: usize) -> io::Result<()> {
     if disk.failed_flushes() != before {
         return Err(io::Error::other(
             "the drive failed to store something meanwhile, so this may be lost too",
@@ -520,13 +520,13 @@ impl Disk for RealDisk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{TempDir, TestDisk};
+    use crate::common::TempDir;
 
     fn kind<T: std::fmt::Debug>(result: io::Result<T>) -> ErrorKind {
         result.unwrap_err().kind()
     }
 
-    /// The same expectations for the real disk and for the one in tests.
+    /// What every disk has to do.
     fn check(disk: &dyn Disk) {
         disk.create_dir("a").unwrap();
         assert_eq!(kind(disk.create_dir("a")), ErrorKind::AlreadyExists);
@@ -607,11 +607,9 @@ mod tests {
     }
 
     #[test]
-    fn real_and_test_disks_behave_alike() {
+    fn real_disk_does_what_is_expected() {
         let dir = TempDir::new();
         check(&RealDisk::new(dir.path()));
-        check(&TestDisk::new());
-        check(&TestDisk::with_push());
     }
 
     #[test]
