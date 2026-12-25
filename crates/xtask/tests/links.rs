@@ -341,3 +341,18 @@ fn code_is_not_a_link() {
     assert_eq!(errors.matches("dead link").count(), 3, "{errors}");
     assert!(errors.contains("a.md:13: dead link `gone`"), "{errors}");
 }
+
+/// A span that ends on a later line shifts the pairs of backticks there.
+#[test]
+fn stray_backtick_hides_no_link() {
+    let text = "a `b\nc` [d](one) `e`\n\n`f` [g](x)`\n# h ` i\n`[j](x)`\n\n\
+                | a | b |\n|---|---|\n| ` | [k](two) ` |\n";
+    let tree = Tree::new("stray", &[("a.md", text), ("x", "")]);
+
+    let (code, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("a.md:2: dead link `one`"), "{errors}");
+    assert!(errors.contains("a.md:10: dead link `two`"), "{errors}");
+    assert_eq!(errors.matches("dead link").count(), 2, "{errors}");
+}
