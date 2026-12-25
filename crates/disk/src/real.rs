@@ -363,6 +363,45 @@ mod tests {
         );
     }
 
+    /// The fallback is not what macOS uses: there nothing can come in between.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn exclusive_rename_replaces_nothing() {
+        let dir = TempDir::new();
+        let [new, taken, free] = ["new", "taken", "free"].map(|name| dir.path().join(name));
+        fs::write(&new, b"new").unwrap();
+        fs::write(&taken, b"taken").unwrap();
+        let renamed = rename_exclusively(&new, &taken);
+        assert_eq!(kind(renamed), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&taken).unwrap(), b"taken");
+        rename_exclusively(&new, &free).unwrap();
+        assert_eq!(fs::read(&free).unwrap(), b"new");
+    }
+
+    /// Whatever promises to flush has to wait while the count is held.
+    #[test]
+    fn every_promised_flush_is_made() {
+        let dir = TempDir::new();
+        let disk = RealDisk::new(dir.path());
+        disk.create("f", b"1").unwrap();
+        for name in ["sync", if cfg!(windows) { "rename" } else { "sync_dir" }] {
+            let flush = || match name {
+                "sync" => disk.sync("f"),
+                "rename" => disk.rename("f", "g"),
+                _ => disk.sync_dir(""),
+            };
+            std::thread::scope(|threads| {
+                let held = FLUSHES.0.write().unwrap();
+                let running = threads.spawn(flush);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let is_waiting = !running.is_finished();
+                drop(held);
+                running.join().unwrap().unwrap();
+                assert!(is_waiting, "{name}");
+            });
+        }
+    }
+
     /// As if each had taken the name of a file just after the look at it.
     #[cfg(unix)]
     #[test]

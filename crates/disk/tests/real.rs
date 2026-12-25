@@ -84,7 +84,32 @@ fn check(disk: &dyn Disk) {
     assert_eq!(kind(again), ErrorKind::AlreadyExists);
     assert_eq!(disk.read("p/f", 9).unwrap(), b"1");
     for path in ["..", "../g", "/g", "./g", "a//g", "c:g", "..\\g"] {
-        assert_eq!(kind(disk.read(path, 9)), ErrorKind::InvalidInput, "{path}");
+        check_refused(disk, path);
+    }
+}
+
+/// No operation takes this path.
+fn check_refused(disk: &dyn Disk, path: &str) {
+    let results = [
+        ("read", disk.read(path, 9).map(drop)),
+        ("read_at", disk.read_at(path, 0, 1).map(drop)),
+        ("len", disk.len(path).map(drop)),
+        ("list", disk.list(path).map(drop)),
+        ("create_dir", disk.create_dir(path)),
+        ("create", disk.create(path, b"")),
+        ("write_at", disk.write_at(path, 0, b"x")),
+        ("set_len", disk.set_len(path, 0)),
+        ("rename", disk.rename(path, "new")),
+        ("rename to", disk.rename("g", path)),
+        ("rename_new", disk.rename_new(path, "new")),
+        ("rename_new to", disk.rename_new("g", path)),
+        ("remove_file", disk.remove_file(path)),
+        ("sync", disk.sync(path)),
+        ("sync_dir", disk.sync_dir(path)),
+        ("lock", disk.lock(path).map(drop)),
+    ];
+    for (name, result) in results {
+        assert_eq!(kind(result), ErrorKind::InvalidInput, "{name} {path}");
     }
 }
 
@@ -105,16 +130,25 @@ fn links_are_not_followed() {
     symlink(outside.path(), dir.path().join("d")).unwrap();
     symlink(outside.path().join("f"), dir.path().join("f")).unwrap();
     let disk = RealDisk::new(dir.path());
-    for path in ["d/f", "f"] {
-        assert_eq!(kind(disk.read(path, 9)), ErrorKind::InvalidInput);
-        assert_eq!(kind(disk.write_at(path, 0, b"x")), ErrorKind::InvalidInput);
-        assert_eq!(kind(disk.remove_file(path)), ErrorKind::InvalidInput);
+    disk.create("g", b"ours").unwrap();
+    for path in ["d/f", "d/new", "d", "f"] {
+        check_refused(&disk, path);
     }
-    assert_eq!(kind(disk.create("d/new", b"")), ErrorKind::InvalidInput);
-    assert_eq!(kind(disk.list("d")), ErrorKind::InvalidInput);
+    disk.remove_file("g").unwrap();
     assert_eq!(fs::read(outside.path().join("f")).unwrap(), b"secret");
     let kinds = disk.list("").unwrap();
     assert!(kinds.iter().all(|(_, k)| *k == NodeKind::Other));
+}
+
+/// macOS takes only names in Unicode.
+#[cfg(target_os = "linux")]
+#[test]
+fn name_that_is_not_unicode_is_listed_as_foreign() {
+    use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
+    let dir = TempDir::new();
+    fs::write(dir.path().join(OsStr::from_bytes(b"f\xff")), b"").unwrap();
+    let found = RealDisk::new(dir.path()).list("").unwrap();
+    assert_eq!(found, [("f\u{fffd}".to_string(), NodeKind::Other)]);
 }
 
 /// The user chooses the root, so it may be a link.
