@@ -476,3 +476,126 @@ app offers to connect this device anew through X.
    such a change stays provisional. If the password does not work the next time
    it is entered, the app writes: "The vault password was changed on laptop X
    together with the YubiKey" and offers "It wasn't me".
+
+### A new device, YubiKey or sheet
+
+- **A new phone.** The existing device, a computer or another phone, asks for
+  biometrics or a YubiKey, and if there are none or they are unavailable, for
+  the password, and shows a QR code; the new one scans it. The code holds the
+  storage address and the sign-in to it, the server fingerprint, the vault
+  identifier, the code of its state, the fingerprint of the existing device's
+  key and a one-time key. While scanning, it says: "Scan a code only from the
+  screen of your own device". The new device puts a request into the storage:
+  its public keys and name. The request is authenticated with the one-time key
+  and encrypted for the device that showed the code. The vault password is
+  entered on the new one, and the existing one checks it, see "Password check"
+  below.
+- **How the code is protected.** Whoever has peeked at the code will not open
+  the vault: without the password their device will not be added. They will only
+  be able to guess the password on their side. But the code holds the storage
+  sign-in, so before showing it the app warns that it must not be shown to
+  others. The code works once and only while this screen is open. For one code
+  the existing device answers one request. If a second one has arrived, the code
+  is closed, and the app says that someone else has seen it. The new device
+  signs in by itself to a cloud with browser sign-in, for example Dropbox. While
+  the screen is open, both devices check the storage every 2–3 seconds.
+- **A new computer and a phone.** The computer shows the code, and the phone
+  scans it. First the storage is connected on the computer: a folder is chosen,
+  or one signs in through a browser, or enters a server address, name and
+  password. Then the computer puts a request with its public keys into the
+  storage and shows a code: the fingerprint of these keys and a one-time key.
+  The phone scans the code, finds the request with this fingerprint and asks for
+  biometrics or a YubiKey, and if there are none or they are unavailable, for
+  the password. While scanning, it says: "Scan a code only from the screen of
+  your own computer". It adds the computer only after checking that the vault
+  password has been entered on it. The phone passes the vault identifier and the
+  code of its state through the storage. The answer is encrypted for the key of
+  the computer and authenticated with the one-time key and the vault password,
+  which the owner enters on the computer. So the computer will not accept a
+  forged vault. There is no storage sign-in in this code, and a photo of it
+  gives nothing.
+- **Without an existing device.** Any two of the three things will do: the
+  password, a YubiKey, the recovery sheet. Decryption by itself does not prove
+  that the vault is genuine: anyone can encrypt a secret to the public key of a
+  YubiKey. So when a YubiKey or a sheet is added, a marker authenticated with
+  their secret is written into the access file: the vault identifier and the
+  hash of the previous access file. The new device compares it and the whole
+  chain of access files. There is no need to type in the identifier by hand.
+  This does not prove that the copy is the latest, so the app shows the date of
+  the last edit and says: the storage could have given an old one or a variant
+  created by someone who once had your device and password. If the password did
+  not open this copy, but the YubiKey and the sheet did, the app says so
+  separately and does not consider the password forgotten. If the chain has two
+  ends, the app says: "There are two different device lists in the storage",
+  shows where and when each was made, and the owner chooses one or reconciles
+  them.
+- **The last access change did not arrive whole.** This happens with a folder:
+  the computer was lost before the cloud client sent all the files. Then the new
+  device opens the last access file for which everything needed is there, and
+  says: "The password or the device list was changed, but the change was saved
+  only in part. If the password does not work, enter the previous one". After
+  getting in it offers at once to change access.
+- **A new computer without a phone: six digits.** The storage is connected on
+  the new computer and the vault password is entered, and on the existing one it
+  is confirmed with biometrics or a YubiKey, and if there are none or they are
+  unavailable, with the password. The new one shows a number of six digits, and
+  the owner types it on the existing one. The number is computed from the keys
+  of both devices and their random numbers. First the new one sends only a hash
+  of its data, the existing one answers with its keys and a random number, and
+  only then does the new one reveal its own. So the storage cannot pick keys for
+  the needed number: it can only guess, with a chance of one in a million per
+  attempt. In one attempt the existing device answers one request, and the new
+  one accepts one answer. After a wrong number the attempt is closed. After
+  three in a row the app offers to connect through a file. The right number is
+  not enough: the existing device also checks that the vault password has been
+  entered on the new one. Next to the input field it says: "Type only the number
+  from the screen of your own computer". Both devices must be online. If the
+  vault is in a synced folder, the number will appear when the cloud program
+  passes the files.
+- **Through a file, for the most careful.** The new computer saves a file that
+  holds the same as its QR code. The owner carries it to the existing device by
+  hand, for example on a flash drive. The file holds the full fingerprint of the
+  keys, so the check does not rest on six digits. The password and the check are
+  the same.
+- **Password check** is the same for the QR code, the six digits and the file.
+  The existing device does not store the password, only a value by which it can
+  be checked. With its help it sends a number sealed with the key of the new
+  device and the vault password. The new one opens the number with the password
+  and returns it. Then the existing one gives its half of the "Password + device
+  key" key. Together with the password, the new one opens the owner key with it,
+  signs the addition of itself only and erases this key at once. The new device
+  sends neither the password nor anything computed from it anywhere: they will
+  reach neither the storage, nor a stolen device, nor whoever showed a fake
+  code. If there is no value for the check, for example after getting in with a
+  YubiKey and a sheet, the existing device asks for the password. All this is
+  tied to one connection. Forwarding it to another device is useless. So someone
+  whose code or number the owner accepted at someone else's request will not
+  connect without the password. But they will be able to guess the password on
+  their side, and only a strong password will withstand that. If the password
+  did not match, the new device asks to enter it once more and tells nobody
+  about it. If there is no right answer while the screen is open, the existing
+  one writes: "The new device did not confirm the password. If you were
+  connecting a device that is not yours, change the vault password".
+- **A new YubiKey or sheet.** The password on any of your devices is enough. The
+  owner and epoch keys do not change, and other devices do not ask for the
+  password.
+- **Entries with confirmation.** So that a new device, YubiKey or sheet opens
+  them too, the existing device asks for confirmation once while adding. Without
+  it the app says at once that such entries will not open on it.
+- **A line about what is new.** Every existing device shows for 7 days the line
+  "Phone X was added from laptop Y" and the buttons "It was me" and "It wasn't
+  me". A notification also comes once. "It was me" removes the line only where
+  it was pressed: otherwise a stranger who knows the password and has sat down
+  at an open vault would remove it everywhere. Only the days on which the vault
+  was opened on this device are counted. The date from the file is not taken
+  into account: whoever did the adding writes it.
+- **"It wasn't me"** starts an access change, so the password is needed. It
+  removes what was added, requires a new password and offers to remove also the
+  device from which it was added. The app says it plainly: the added device
+  could already have read every entry that is not protected by confirmation.
+  Important passwords on sites must be changed too. If a YubiKey or a sheet was
+  removed, "It wasn't me" returns the previous list: the previous password,
+  YubiKey and sheet are in force in it. Your other devices will show both
+  variants, and you choose yours.
+- After a recovery without existing devices, the app offers at once to remove
+  them and change access.
