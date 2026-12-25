@@ -85,6 +85,8 @@ struct State {
     /// on the usual disks of macOS and Windows. A name keeps the case it was
     /// given.
     ignores_case: bool,
+    /// See [`TestDisk::like_windows`].
+    is_windows: bool,
     /// Appears just before the next [`Disk::rename_new`] to this path.
     late: Option<(String, Vec<u8>)>,
     /// See [`TestDisk::deny`].
@@ -172,6 +174,7 @@ impl TestDisk {
             seen_failures: 0,
             locks: BTreeMap::new(),
             ignores_case: false,
+            is_windows: false,
             late: None,
             denied: BTreeSet::new(),
             bytes_read: 0,
@@ -183,6 +186,7 @@ impl TestDisk {
     pub fn beside(&self) -> TestDisk {
         let (disk, ours) = (TestDisk::new(), self.state());
         let mut state = disk.state();
+        (state.ignores_case, state.is_windows) = (ours.ignores_case, ours.is_windows);
         state.is_off = Arc::clone(&ours.is_off);
         state.failed_flushes = Arc::clone(&ours.failed_flushes);
         drop(state);
@@ -200,6 +204,21 @@ impl TestDisk {
     pub fn ignoring_case() -> TestDisk {
         let disk = TestDisk::new();
         disk.state().ignores_case = true;
+        disk
+    }
+
+    /// A disk with what the real one does on Windows only. It ignores case, and:
+    /// - `sync_dir` does nothing. A flush of a file stores the names on the way to
+    ///   it; a name that was only removed can always come back;
+    /// - a rename flushes the file, but not a folder. If that flush fails, the name
+    ///   has changed;
+    /// - `rename_new` replaces what comes at the last moment. So it is also on
+    ///   file systems without such a rename, as exFAT.
+    ///
+    /// What has to work everywhere is tested on this one and on a usual one.
+    pub fn like_windows() -> TestDisk {
+        let disk = TestDisk::ignoring_case();
+        disk.state().is_windows = true;
         disk
     }
 
@@ -324,7 +343,8 @@ impl TestDisk {
     }
 
     /// Changes names in one or two directories. If broken by a power loss, the
-    /// change may still have reached the disk; otherwise nothing happens.
+    /// change may still have reached the disk; otherwise nothing happens, except on
+    /// Windows, where a file is flushed after its rename.
     fn rename_nodes(
         &self,
         needs_room: bool,
@@ -332,9 +352,17 @@ impl TestDisk {
     ) -> io::Result<()> {
         let (mut state, fault) = self.changing(needs_room)?;
         let changes = plan(&state)?;
-        if fault.is_none() || state.is_off() {
+        let mut moved = changes.iter().flat_map(|(_, change)| change);
+        let moved = moved.find_map(|(_, node)| *node);
+        let flushed = moved.filter(|node| state.is_windows && !state.is_dir(*node));
+        let is_flush_broken = matches!(fault, Some(Fault::Once | Fault::NoSpace));
+        if fault.is_none() || state.is_off() || (flushed.is_some() && is_flush_broken) {
             for (dir, change) in changes {
                 state.change_names(dir, change);
+            }
+            if let Some(file) = flushed {
+                state.content(file)?;
+                state.flush(file, fault);
             }
         }
         broken(fault)
@@ -363,11 +391,7 @@ impl TestDisk {
     fn flush(&self, path: &str, find: fn(&State, &str) -> io::Result<usize>) -> io::Result<()> {
         let (mut state, fault) = self.changing(false)?;
         let index = find(&state, path)?;
-        if fault.is_none() {
-            state.nodes[index].decide(Fate::Flushed);
-        } else if !state.is_off() {
-            state.failed_flushes.fetch_add(1, Ordering::Relaxed);
-        }
+        state.flush(index, fault);
         broken(fault)
     }
 
@@ -396,6 +420,42 @@ impl TestDisk {
 impl State {
     fn is_off(&self) -> bool {
         self.is_off.load(Ordering::Relaxed)
+    }
+
+    fn flush(&mut self, index: usize, fault: Option<Fault>) {
+        if fault.is_none() {
+            self.nodes[index].decide(Fate::Flushed);
+            if self.is_windows {
+                self.flush_names_of(index);
+            }
+        } else if !self.is_off() {
+            self.failed_flushes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Makes sure of the names on the way to this node. A power loss during a move
+    /// can have left it in two directories.
+    fn flush_names_of(&mut self, node: usize) {
+        for dir in 0..self.nodes.len() {
+            if !self.nodes[dir].holds(node) {
+                continue;
+            }
+            if let Node::Dir { changes, .. } = &mut self.nodes[dir] {
+                let is_name = |change: &Naming| change.iter().any(|(_, new)| *new == Some(node));
+                let new = changes.iter_mut().filter(|(change, _)| is_name(change));
+                let new = new.filter(|(_, fate)| *fate == Fate::Written);
+                new.for_each(|(_, fate)| *fate = Fate::Flushed);
+            }
+            self.flush_names_of(dir);
+        }
+    }
+
+    /// The answer where a directory stands in the way of a file.
+    fn taken_by_dir(&self) -> io::Error {
+        match self.is_windows {
+            true => ErrorKind::PermissionDenied.into(),
+            false => ErrorKind::IsADirectory.into(),
+        }
     }
 
     fn find(&self, path: &str) -> io::Result<usize> {
@@ -522,6 +582,10 @@ impl Node {
             held: Vec::new(),
             changes: Vec::new(),
         }
+    }
+
+    fn holds(&self, node: usize) -> bool {
+        matches!(self, Node::Dir { live, .. } if live.values().any(|inside| *inside == node))
     }
 
     fn change(&mut self, change: Change) {
@@ -681,7 +745,7 @@ impl Disk for TestDisk {
             let replaced = there.filter(|there| *there != node);
             if replaced.is_some_and(|there| state.is_dir(there)) {
                 // Not even an empty one: not every file system of Windows can.
-                return Err(ErrorKind::IsADirectory.into());
+                return Err(state.taken_by_dir());
             }
             if replaced.is_some() && state.is_dir(node) {
                 return Err(ErrorKind::NotADirectory.into());
@@ -696,9 +760,13 @@ impl Disk for TestDisk {
     }
 
     fn rename_new(&self, from: &str, to: &str) -> io::Result<()> {
+        let is_exclusive = !self.state().is_windows || self.state().find(to).is_ok();
         let late = self.state().late.take_if(|(path, _)| path == to);
         if let Some((path, content)) = late {
             self.create(&path, &content)?;
+        }
+        if !is_exclusive {
+            return self.rename(from, to);
         }
         self.rename_nodes(true, |state| {
             let (node, there) = state.renamed(from, to)?;
@@ -712,7 +780,7 @@ impl Disk for TestDisk {
     fn remove_file(&self, path: &str) -> io::Result<()> {
         self.rename_nodes(false, |state| {
             if state.is_dir(state.find(path)?) {
-                return Err(ErrorKind::IsADirectory.into());
+                return Err(state.taken_by_dir());
             }
             let (dir, name) = state.place(path)?;
             Ok(vec![(dir, vec![(name, None)])])
@@ -724,6 +792,10 @@ impl Disk for TestDisk {
     }
 
     fn sync_dir(&self, path: &str) -> io::Result<()> {
+        if self.state().is_windows {
+            components(path)?;
+            return self.changing(false).and_then(|(_, fault)| broken(fault));
+        }
         self.flush(path, State::directory)
     }
 

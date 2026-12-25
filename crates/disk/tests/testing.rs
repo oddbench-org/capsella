@@ -20,6 +20,7 @@ use check::{check, kind};
 fn both_disks_behave_alike() {
     check(&TestDisk::new(), false);
     check(&TestDisk::ignoring_case(), false);
+    check(&TestDisk::like_windows(), true);
     check(&Arc::new(TestDisk::new()), false);
 }
 
@@ -564,6 +565,167 @@ fn lock_is_on_the_file() {
     assert_eq!(kind(disk.lock("m")), ErrorKind::WouldBlock);
     drop(again);
     disk.lock("m").unwrap();
+}
+
+/// Between the look at the name and the rename.
+#[test]
+fn file_that_comes_at_the_last_moment() {
+    for (new, is_replaced) in [
+        (TestDisk::new as fn() -> TestDisk, false),
+        (TestDisk::like_windows, true),
+    ] {
+        let disk = fill(new());
+        disk.arrives_late("new", b"late");
+        // Only under that name.
+        disk.rename_new("f", "h").unwrap();
+        let renamed = disk.rename_new("h", "new").map_err(|error| error.kind());
+        if is_replaced {
+            assert_eq!(renamed, Ok(()));
+            let left = files(&[("g", "1234"), ("new", "1234")]);
+            assert_eq!(disk.files(), left);
+        } else {
+            assert_eq!(renamed, Err(ErrorKind::AlreadyExists));
+            let left = files(&[("g", "1234"), ("h", "1234"), ("new", "late")]);
+            assert_eq!(disk.files(), left);
+        }
+        // What was there before that is never replaced.
+        let taken = disk.rename_new("new", "g");
+        assert_eq!(kind(taken), ErrorKind::AlreadyExists);
+    }
+}
+
+/// Nothing else flushes a name there.
+#[test]
+fn names_on_windows_are_flushed_with_their_file() {
+    let left = |act: fn(&TestDisk)| outcomes_on(TestDisk::like_windows, act);
+    let (f, g) = (("f", "1234"), ("g", "1234"));
+    let make = |disk: &TestDisk| {
+        disk.create_dir("d/new").unwrap();
+        disk.create("d/new/f", b"1").unwrap();
+        disk.create("d/new/g", b"").unwrap();
+        disk.sync("d/new/f").unwrap();
+    };
+    // Not those beside it. On another system it is none at all.
+    let (new, beside) = (("d/new/f", "1"), ("d/new/g", ""));
+    let made = files(&[new, f, g]);
+    let expected = [made.clone(), files(&[new, beside, f, g])];
+    assert_eq!(left(make), expected.into());
+    assert!(outcomes(make).contains(&files(&[f, g])));
+
+    // The way to a file is all its folders, also those that were renamed since.
+    let expected = files(&[("d/other/f", "1"), f, g]);
+    let renamed = left(|disk| {
+        disk.create_dir("d/new").unwrap();
+        disk.create("d/new/f", b"1").unwrap();
+        disk.sync("d/new/f").unwrap();
+        disk.rename("d/new", "d/other").unwrap();
+    });
+    assert_eq!(renamed, [made, expected.clone()].into());
+    let flushed = left(|disk| {
+        disk.create_dir("d/new").unwrap();
+        disk.create("d/new/f", b"1").unwrap();
+        disk.sync("d/new/f").unwrap();
+        disk.rename("d/new", "d/other").unwrap();
+        disk.sync("d/other/f").unwrap();
+    });
+    assert_eq!(flushed, [expected].into());
+
+    // A removed one can come back, whatever is flushed.
+    let removed = left(|disk| {
+        disk.remove_file("g").unwrap();
+        disk.sync_dir("").unwrap();
+        disk.sync("f").unwrap();
+    });
+    assert_eq!(removed, [files(&[f, g]), files(&[f])].into());
+
+    // A rename flushes the content and the name.
+    for rename in [Disk::rename, Disk::rename_new] {
+        let renamed = outcomes_on(TestDisk::like_windows, |disk| {
+            disk.write_at("f", 0, b"abcd").unwrap();
+            rename(disk, "f", "h").unwrap();
+        });
+        assert_eq!(renamed, [files(&[g, ("h", "abcd")])].into());
+    }
+}
+
+/// It answers what a real one there does.
+#[test]
+fn flush_of_a_folder_on_windows_does_nothing() {
+    let disk = TestDisk::like_windows().beside();
+    disk.sync_dir("missing").unwrap();
+    disk.create("f", b"").unwrap();
+    assert_eq!(kind(disk.create("F", b"")), ErrorKind::AlreadyExists);
+    // But it is a step that can fail.
+    disk.fail_after(1, Fault::Once);
+    disk.sync_dir("").unwrap();
+    disk.sync_dir("").unwrap_err();
+    assert_eq!(disk.failed_flushes(), 0);
+}
+
+/// A power loss during a move can leave the file in both folders.
+#[test]
+fn file_in_two_folders_keeps_its_new_name_on_windows() {
+    let moved = |seed| {
+        let disk = fill(TestDisk::like_windows());
+        disk.settle();
+        disk.rename("f", "d/f").unwrap();
+        disk.restart(seed);
+        disk
+    };
+    let seed = (0..100).find(|seed| moved(*seed).files().len() == 3);
+    for later in 0..100 {
+        let disk = moved(seed.unwrap());
+        disk.rename("d/f", "d/h").unwrap();
+        disk.restart(later);
+        assert!(disk.len("d/h").is_ok());
+    }
+}
+
+/// The file cannot be opened for the flush after the rename.
+#[test]
+fn denied_file_is_renamed_with_an_error_on_windows() {
+    let disk = fill(TestDisk::like_windows());
+    disk.deny("f");
+    assert_eq!(kind(disk.rename("f", "h")), ErrorKind::PermissionDenied);
+    assert_eq!(disk.list("").unwrap().len(), 3);
+    assert!(disk.files().iter().any(|(path, _)| path == "h"));
+    assert_eq!(disk.failed_flushes(), 0);
+}
+
+/// The flush after the rename fails.
+#[test]
+fn failed_rename_on_windows_can_have_changed_the_name() {
+    for (new, fault, is_changed) in [
+        (TestDisk::new as fn() -> TestDisk, Fault::Once, false),
+        (TestDisk::like_windows, Fault::Once, true),
+        (TestDisk::like_windows, Fault::NoSpace, true),
+        (TestDisk::like_windows, Fault::ReadOnly, false),
+        (TestDisk::like_windows, Fault::Denied, false),
+    ] {
+        let disk = fill(new());
+        disk.settle();
+        disk.fail_after(0, fault);
+        disk.rename("f", "h").unwrap_err();
+        assert_eq!(disk.len("h").is_ok(), is_changed, "{fault:?}");
+        assert_eq!(disk.len("f").is_ok(), !is_changed, "{fault:?}");
+        assert_eq!(disk.failed_flushes(), usize::from(is_changed), "{fault:?}");
+    }
+    // Nothing flushes a folder.
+    for fault in [Fault::Once, Fault::NoSpace] {
+        let disk = fill(TestDisk::like_windows());
+        disk.fail_after(0, fault);
+        disk.rename("d", "e").unwrap_err();
+        assert!(disk.list("d").is_ok() && disk.list("e").is_err());
+        assert_eq!(disk.failed_flushes(), 0);
+    }
+    let left = outcomes_on(TestDisk::like_windows, |disk| {
+        disk.fail_after(0, Fault::Once);
+        disk.rename("f", "g").unwrap_err();
+        disk.sync("g").unwrap();
+    });
+    let changed = files(&[("g", "1234")]);
+    let same = files(&[("f", "1234"), ("g", "1234")]);
+    assert_eq!(left, [changed, same].into(), "in doubt for good");
 }
 
 // From oddbench-org/clatra crates/storage/src/testing.rs#L1-L971 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0.
