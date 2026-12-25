@@ -111,6 +111,8 @@ fn list() -> Vec<Setting> {
             "update-check",
             choice(&["auto", "on-request", "never"], "auto"),
         ),
+        Main.device("language", choice(&["system", "en", "ru"], "system")),
+        Main.device("theme", choice(&["system", "light", "dark"], "system")),
         More.device("vaults", choice(&["together", "separately"], "together")),
         More.device(
             "handout-limit",
@@ -141,6 +143,11 @@ fn list() -> Vec<Setting> {
                 // The most is ours.
                 ("tags", texts(100)),
             ]),
+        ),
+        // No regular expression here: it is written for one address.
+        More.base(
+            "address-rule",
+            choice(&["site", "host", "starts-with", "exact", "never"], "host"),
         ),
         More.device("fill-on-load", choice(&["off", "chosen", "all"], "off")),
         More.device(

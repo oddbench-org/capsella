@@ -650,12 +650,13 @@ confirmation key.
   from its history are sealed too, and attachments get new keys. Old copies
   remain without the second protection, so the app advises changing the password
   on the site.
-- **Site addresses:** each secret field is sealed in one block together with the
-  entry identifier and the addresses for which it was saved. The agent gives out
-  the field only if the page matched by them too. So a compromised device will
-  not attach an existing password to its own address. A new address can be added
-  at once, but for the previous password it starts to work after confirmation:
-  the app will show who added it and when.
+- **Site addresses:** each secret field is sealed in one block together with
+  the entry identifier and the addresses for which it was saved, each with the
+  rule that was in force then. The agent gives out the field only if the page
+  matched by them too. So a compromised device will not attach an existing
+  password to its own address. A new address can be added at once, but for the
+  previous password it starts to work after confirmation: the app will show who
+  added it and when.
 - **Turning off** confirmation, when it comes from another device, takes effect
   only after confirmation on this one.
 - **A computer without a YubiKey and biometrics** does not open the secret
@@ -843,9 +844,9 @@ The same set of operations gives the same vault in any order of delivery.
   as a field of a login.
 - **Login:** title, user name, password, addresses with a matching rule, TOTP,
   notes, custom fields, tags.
-- **Addresses:** each has its own rule, see the section "Address matching". The
-  address of an Android app consists of the package name and the fingerprint of
-  its signature.
+- **Addresses:** each can have a rule of its own, see the section "Address
+  matching". The address of an Android app consists of the package name and the
+  fingerprint of its signature.
 - **History:** the previous passwords of each entry with dates, the last 20 by
   default. Extra previous passwords are removed by the "purge" operation, so the
   contents of the vault do not depend on clocks. It does not touch a password
@@ -1502,11 +1503,15 @@ Rules:
 
 ### Address matching
 
-A rule is chosen separately for each address in an entry. On import from
-Bitwarden [its rules](https://bitwarden.com/help/uri-match-detection/) are kept.
-Addresses without a rule of their own get the rule from the settings. The import
-screen shows this and lets one choose "site with subdomains" for them: it is the
-default rule in a Bitwarden export.
+Each address in an entry can have a rule of its own. On import from Bitwarden
+[its rules](https://bitwarden.com/help/uri-match-detection/) are kept.
+Addresses without a rule of their own get the rule from the settings. The
+import screen shows this and lets one choose "site with subdomains" for them:
+it is the default rule in a Bitwarden export. Changing the rule in the settings
+acts at once on all such addresses, also in entries saved earlier, so the app
+first shows how many entries it concerns. In an entry with confirmation, a
+wider rule lets the earlier password be used on the new addresses only after a
+confirmation.
 
 | Rule | What matches | What for |
 | --- | --- | --- |
@@ -1613,9 +1618,9 @@ others.
 
 The owner controls the behavior of the app. The values below are
 recommendations: next to a setting the app explains in one sentence the risk of
-the others, but does not forbid the choice. Nine settings are in view, the rest
-are in "Advanced", and three technical ones are available only from the command
-line.
+the others, but does not forbid the choice. Eleven settings are in view, the
+rest are in "Advanced", and three technical ones are available only from the
+command line.
 
 ### In view
 
@@ -1630,6 +1635,8 @@ line.
 | Suggestions above the iPhone keyboard | On, off | On | On the device |
 | Reminders | Enter the password; find the sheet and the spare YubiKey. Each has its own period or "never" | The password once a month, the sheet and YubiKey once in 6 months | On the device |
 | Update check | By itself, on request, never | By itself | On the device |
+| Language | As in the system, English, Russian | As in the system | On the device |
+| Theme | As in the system, light, dark | As in the system | On the device |
 
 On this device the password always opens the vault, whatever is chosen in
 "What to unlock with".
@@ -1645,6 +1652,7 @@ words. By default 20 characters or 6 words.
 | Limit on frequent handing out | The number of entries and the time, off | 10 entries in 5 minutes and 40 different ones in a day | On the device |
 | What to confirm an entry with | YubiKey, biometrics, either of them | Either | On the device |
 | New entries with confirmation | For chosen types and tags | Off | In the vault |
+| Rule for an address without its own | Site with subdomains, host name, starts with, exact address, never | Host name | In the vault |
 | Fill on page load | Off, for chosen entries, for all | Off. If needed, then for chosen entries | On the device, the marker in the entry |
 | Passwords through the command line | Permission for a terminal window, ask every time, without questions, off | Permission for a terminal window, until the lock | On the device |
 | Input emulation | Off, on, delay | Off | On the device |
@@ -1696,8 +1704,9 @@ device. A new version of the program raises it. It cannot be lowered.
   by fingerprint once, and the app remembers it.
 - **Agent protection:** the check of the programs that address it, and the
   protection of its memory.
-- **Protection against a malicious site:** the address check, the ban on filling
-  in frames of other sites, the conditions of fill on page load.
+- **Protection against a malicious site:** the address check (the owner chooses
+  only the rule), the ban on filling in frames of other sites, the conditions
+  of fill on page load.
 - **Site icons** are never loaded: the request would give away on which sites
   there are accounts.
 - **Protection periods:** the line about a new device and about an added or
