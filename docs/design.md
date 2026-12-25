@@ -317,3 +317,59 @@ YubiKey:
   can do it too, and on a computer any program of the user. A YubiKey will not
   answer without a touch and owner verification, but one cannot tell from it who
   is asking.
+
+### Access change
+
+Changing the password, replacing or removing a YubiKey or a sheet, and removing
+a device are done the same way. Adding a new one can be simpler, see the section
+"A new device, YubiKey or sheet".
+
+1. First the app collects everything it needs from the owner: the password, a
+   YubiKey, a place for the new sheet. The password opens the owner key; if it
+   is forgotten, a YubiKey and the sheet open the key together. If storage is
+   connected, access does not change without a connection to it. Before sending,
+   the agent checks that another device is not changing access, see the section
+   "When a lock is needed".
+2. The agent shows everyone who will get access: devices, YubiKeys, the sheet,
+   with the date and the device that added them. Unlock methods are created only
+   for the ticked ones. Everything that the device being removed has added, by
+   itself or through others, is not ticked by default. At a password change,
+   what was added after the previous change comes first and is not ticked
+   either: the owner ticks their own. If a YubiKey or a sheet is left without a
+   tick, the app says: "It will no longer open the vault" and asks to confirm.
+3. A new owner key, epoch key and unlock methods are created. A new confirmation
+   key is created only when a YubiKey, a sheet or a device with biometrics is
+   removed from access. The vault is written as a new snapshot; the sealed
+   fields of entries with confirmation pass into it byte for byte.
+4. The finished files are first saved on the device. Then the unlock methods,
+   the snapshot and last the access file go to the storage: it names the hashes
+   of the first two and puts the change into effect. Before sending the access
+   file, and on a repeat after a failure too, the device downloads the access
+   files once more. If a new one has appeared, the sending is canceled: the app
+   shows the other change and offers to start over. If there is no new one, the
+   sending is repeated with the same bytes.
+5. The agent reads all three files back from the storage and compares them. Only
+   after this are the previous unlock methods deleted, and previous snapshots
+   and log records are deleted when the other devices have confirmed the new
+   snapshot. For a folder this is not enough: the cloud client may not have sent
+   the new files yet. So there the old data is deleted only when at least one
+   other device has received the new access file, unlock methods and snapshot.
+   If there is no such device, the old data stays whole until one appears.
+
+The new access file is signed by the previous and the new owner keys and by the
+key of the device on which the change was made. It holds the previous epoch keys
+and, if the confirmation key has changed, the previous one too, encrypted with
+the new ones. Access files are never deleted.
+
+Limits that the app tells the owner about:
+
+- The old methods will still open a copy of the vault taken before the change.
+- Whoever had the device and the password could have opened the owner key. So
+  when a lost device is removed, the app offers to change the password too.
+- If there was malware on the device, it could have remembered the secret of a
+  YubiKey or a sheet. Then the app advises a full replacement: every YubiKey is
+  registered anew, and a new sheet is created.
+- Until another device has received the new access file, its edits are available
+  to the removed device.
+- Until the access change is sent, the app keeps in plain sight: "The lost
+  device still has access".
