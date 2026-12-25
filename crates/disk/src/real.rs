@@ -266,7 +266,7 @@ impl Disk for RealDisk {
             // `sync_dir` can do nothing there. Flushing the file also flushes
             // the journal of the file system with the new name. A folder
             // cannot be opened for that.
-            FLUSHES.flush(&OpenOptions::new().write(true).open(to)?)?;
+            FLUSHES.flush(&open_file(&to, OpenOptions::new().write(true))?)?;
         }
         Ok(())
     }
@@ -295,6 +295,11 @@ impl Disk for RealDisk {
                 "" => File::open(full)?,
                 _ => open_itself(&full, OpenOptions::new().read(true))?,
             };
+            // Whoever puts something else there must not make a flush fail: that
+            // counts against everything that is stored at the moment.
+            if !folder.metadata()?.is_dir() {
+                return Err(ErrorKind::NotADirectory.into());
+            }
             FLUSHES.flush(&folder)?;
         }
         Ok(())
