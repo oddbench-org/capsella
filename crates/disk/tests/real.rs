@@ -18,6 +18,8 @@ fn guarantees_hold() {
     check(&RealDisk::new(dir.path()), cfg!(windows));
     let shared = TempDir::new();
     check(&Arc::new(RealDisk::new(shared.path())), cfg!(windows));
+    let for_all = TempDir::new();
+    check(&RealDisk::shared(for_all.path()), cfg!(windows));
 }
 
 #[cfg(unix)]
