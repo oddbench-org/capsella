@@ -6,8 +6,12 @@
 //!   checked;
 //! - HTML links (`href`, `src`) and whatever is inside a comment are not
 //!   checked, and HTML anchors (`<a name>`, `id`) are not found;
-//! - emoji names such as `:smile:` and characters such as `²` in a heading may
-//!   give an anchor that differs from GitHub's;
+//! - anchors may differ from GitHub's for emoji names such as `:smile:`, for `²`
+//!   and for marks outside U+0300..U+036F, such as the U+FE0F of `⚠️`;
+//! - some live links are reported: with a query (`i.png?raw=true`), `tel:`,
+//!   `ftp:`, `//host`, to a first heading after a byte order mark, and two
+//!   brackets in a row in plain text (`x[i][j]`);
+//! - `[guide]` without a definition is ordinary text and passes;
 //! - front matter is read as ordinary text, so a `#` line in it, or its last
 //!   line, counts as a heading.
 
