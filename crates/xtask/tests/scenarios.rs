@@ -298,3 +298,26 @@ fn every_problem_is_listed() {
         assert!(errors.contains(expected), "{expected}: {errors}");
     }
 }
+
+#[test]
+fn this_repository_passes() {
+    let output = Command::new(env!("CARGO_BIN_EXE_capsella-xtask"))
+        .arg("scenarios")
+        .output()
+        .expect("cannot run xtask");
+
+    let (code, _, errors) = text(output);
+    assert_eq!(code, Some(0), "{errors}");
+}
+
+#[test]
+fn second_argument_is_a_usage_error() {
+    let output = Command::new(env!("CARGO_BIN_EXE_capsella-xtask"))
+        .args(["scenarios", "one", "two"])
+        .output()
+        .expect("cannot run xtask");
+
+    let (code, _, errors) = text(output);
+    assert_eq!(code, Some(2), "{errors}");
+    assert!(errors.contains("usage: cargo xtask scenarios"), "{errors}");
+}
