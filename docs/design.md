@@ -1313,3 +1313,266 @@ For a loss there is one button, "I lost a device", and two screens. On the first
 the owner ticks everything that is gone: a device, a YubiKey, the sheet. On the
 second they enter the password and answer whether it could have been seen; if
 yes, they set a new one at once.
+
+### So that this works
+
+1. The first start takes three screens: password, storage, recovery sheet or
+   YubiKey. A ready password of six words can be taken. The storage can be put
+   off: "only here for now". The third screen can be skipped. The rest waits in
+   the "What else to set up" list and does not pop up by itself, and the app
+   will offer biometrics at the first lock.
+2. The app itself checks the sheet: it reads the saved file, downloads the vault
+   from the storage and makes sure that it opens. Once in 6 months it asks to
+   find the sheet and the spare YubiKey and check them. A full trial recovery is
+   available by a button.
+3. So that the password is not forgotten, the app sometimes asks for it instead
+   of biometrics or a YubiKey: a day after a change, after a week, after two,
+   then once a month. A mistake returns to the start. The request can be put
+   off: a forgotten password must not lock a working device. After a reboot the
+   password is not needed. Only the "Strict" lock set requires it.
+4. On request it exports a full encrypted copy of the vault as one file to keep
+   without a cloud. The copy is ready only when it has all the attachments.
+   After an access change an old copy opens only with the previous methods. The
+   app writes this next to the date of the copy.
+5. The app asks a question only if it cannot go on without an answer. If there
+   is something for the owner to do, it shows one line, the most important one.
+   The rest it silently writes into the vault check.
+
+### Forgotten password
+
+On a device that still opens with biometrics or a YubiKey there is a "Forgot
+password" button. The owner confirms once more that it is them and sets a new
+password. If both a YubiKey and the sheet are at hand, they open the owner key,
+and the password is changed in the usual way. If not, the owner key cannot be
+opened, so a new vault is created inside. For the owner it looks like a password
+change, but there is a difference: the previous YubiKey and sheet will not open
+the new vault. The app says so before the start: "After the password change the
+sheet of 3 May and YubiKey Blue will stop opening the vault. They will have to
+be added again".
+
+1. The new vault gets a new password and new keys. The YubiKey and the sheet, if
+   there were any, are added again. Until this is done, the app shows a line
+   about it. The old sheet is destroyed.
+2. Before the transfer the device downloads everything new from the storage. If
+   storage is connected, the transfer does not start without a connection to it.
+   Entries, history, trash, attachments, settings and the device list pass into
+   the new vault: their public keys are already known. The owner sees the list
+   and ticks, as at a password change. Entries with confirmation pass after one
+   confirmation. If there is nothing to confirm with, they are listed in a
+   report.
+3. A record of the move, signed by this device, goes into the log of the
+   previous vault. The others show: "The password was changed on phone X" and
+   switch to the new vault only when the owner enters the new password on them.
+   They bring with them their edits made before that. The edits that stayed in
+   the previous vault are picked up by any device of the new one: the keys for
+   reading them pass into it. Only the edits of the devices that the owner
+   ticked are applied by themselves. About the edits of the others the app asks,
+   as about the records of a removed device. If the previous password opened the
+   new vault, the device writes "The password was not changed" and waits for an
+   answer: the owner set a different one. A device that opened only with the
+   forgotten password is connected anew. Its edits are kept too. Without the new
+   password the other devices do not switch: this way a thief with one unlocked
+   device of yours will not lead them away.
+4. The previous vault stays until the owner deletes it. Before the deletion the
+   app lists the devices that have not switched yet and the entries that were
+   not transferred.
+5. The vault is transferred the same way if the format has changed before the
+   freeze. The whole procedure is first checked by a protocol model.
+
+## Platforms and autofill
+
+The Rust core is one for all. Swift, Kotlin and TypeScript remain only where the
+system or the browser does not accept Rust.
+
+| Platform | Interface | Autofill | Limitations |
+| --- | --- | --- | --- |
+| macOS 14+ | Slint | Browser extension; an AutoFill module in Swift for Safari and apps | Apple signing and notarization are needed; a new password from Safari is saved by hand: there is no system request for third-party programs |
+| Linux | Slint | Browser extension; copying and input emulation | There is no system interface for password managers |
+| Windows 11 | Slint | Browser extension; later a passkey plugin; input emulation | The plugin accepts only passkeys |
+| Android 11+ | Jetpack Compose | Autofill for forms in apps and on sites: [Chrome fills them through it](https://android-developers.googleblog.com/2024/10/chrome-3p-autofill-services.html). On Android 14+ also Credential Manager for passkeys and the apps that call it | A shim in Kotlin; the system does not report the port and path of a page; in Chrome third-party autofill has to be turned on in its settings, the app leads there |
+| iOS 17+ | SwiftUI | Credential Provider | About 120 MB of memory is available to the module, NFC is not available in it. The system can offer to save a password [since iOS 26.2](https://developer.apple.com/documentation/authenticationservices/assavepasswordrequest). A YubiKey in the app works over NFC, and over a cable it depends on the key firmware and the iOS version |
+
+**The suggestions above the iPhone keyboard** are on. They can be turned off.
+For them the app gives the system [site addresses and user names, but not
+passwords](https://support.apple.com/guide/security/sec6319ac7b9/web), and this
+list is stored on the phone. Without suggestions every login requires extra
+taps. The app explains this with a line under the switch, and on turning off
+erases the list. Which entry to show is decided by the system itself, and it
+compares [only the common domain of the
+site](https://bitwarden.com/help/uri-match-detection/), and it does not tell the
+app the page address when a suggestion is chosen. So the rule "host name" works
+there as "site with subdomains". Entries with the rules "starts with", "exact
+address", "regular expression" and "never" do not get into the suggestions. They
+are chosen in the window of the app. AutoFill on macOS needs such a list too.
+
+### Desktop interface
+
+Slint is chosen: it has fewer dependencies, uses less memory and keeps a stable
+API longer. The comparison with the closest alternative, GPUI Kit, was made on
+24 December 2026 from source code and others' measurements.
+
+| What we compare | Slint 1.19 | GPUI Kit 1.1 on GPUI 0.3 |
+| --- | --- | --- |
+| Ready elements | The basic ones: lists, a table, fields, menus | [More than 75](https://github.com/longbridge/gpui-kit): also forms, notifications, a settings screen, a command palette |
+| Language | `.slint` markup and Rust | Only Rust |
+| Password field and screen readers | [Gives out the password as it is](https://github.com/slint-ui/slint/blob/v1.19.1/internal/compiler/widgets/fluent/lineedit.slint#L14) | Hides it, there is a test |
+| Interface tests | There is a library, but it is internal and has no promise of stability | Included in the kit, they check accessibility too |
+| Proven in large desktop programs | Little, the main use is embedded screens | GPUI in the Zed editor, Kit in Longbridge Pro |
+| Idle memory on Slint 1.18.1 and GPUI Component 0.13, [an independent measurement](https://github.com/HeyVasily/rust-desktop-comparison) | 10 MiB Windows, 16 macOS, 17 Linux | 23 MiB Windows, 28 macOS, 155 Linux without a graphics card |
+| API stability | 1.x since 2023 | Kit 1.x since 14 December; GPUI has [53 notes on breaking changes](https://github.com/zed-industries/gpui/tree/main/release_notes/breaking) for the next release |
+| Third-party crates | From 239 to 334 depending on the OS | From 368 to 499 |
+| Tray icon | Built in | A third-party crate is needed |
+| Without a graphics card | Draws by itself | Only through software emulation |
+| License | GPLv3, or a free one with attribution, or a paid one | Apache 2.0 without conditions |
+
+Input in different languages and screen reader support are in both, and both
+take almost no processor when idle. We rejected egui: new releases break
+compatibility. We rejected iced: there is no screen reader support. We rejected
+separate interfaces in SwiftUI, GTK and WinUI: three would have to be written.
+
+Rules:
+
+1. **A trial before the start.** Subproject 2 begins with a small trial of Slint
+   on macOS, Windows and Linux: a list of 10,000 entries, search, an entry card,
+   a password field. Screen reader support, input in different languages and
+   memory are checked. There are no keys and no rules in the window, so the
+   interface can be replaced without touching the rest of the code.
+2. **Our own password field.** The standard field of Slint 1.19.1 [passes the
+   entered
+   password](https://github.com/slint-ui/slint/blob/v1.19.1/internal/compiler/widgets/fluent/lineedit.slint#L14)
+   to screen readers as it is, although [AccessKit requires passing only the
+   mask](https://github.com/AccessKit/accesskit/blob/main/accesskit/src/lib.rs).
+   Our field passes the mask.
+3. **A separate process for the vault password.** Neither Slint nor GPUI erases
+   the entered text from memory. So the vault password is entered in a small
+   separate window, and its process ends right after the input. The window shows
+   the keyboard layout and Caps Lock and lets one look at what was entered. The
+   YubiKey PIN on macOS and Linux is entered there too. On Windows the system
+   window asks for it.
+
+### Browser extension
+
+1. Does not store the vault or the keys. Asks the agent for a list of matching
+   entries without passwords, then for one chosen entry.
+2. Shows the list in its own window, not inside the page. So a site cannot
+   substitute a click.
+3. Takes the address from the browser, not from the page, and passes it to the
+   agent. The agent decides which entries match, by the rules of the section
+   "Address matching".
+4. By default it fills only after an action of the owner. Fill on page load is
+   turned on in the settings. Does not fill frames of other sites. Fills pages
+   without HTTPS only if the owner has allowed it for a particular entry, for
+   example for a home router.
+5. At the first connection the app and the extension show the same code, and the
+   owner compares it.
+6. Does not load site icons and sends nothing to the network.
+7. Does not use prebuilt third-party JavaScript libraries.
+
+### Address matching
+
+A rule is chosen separately for each address in an entry. On import from
+Bitwarden [its rules](https://bitwarden.com/help/uri-match-detection/) are kept.
+Addresses without a rule of their own get the rule from the settings. The import
+screen shows this and lets one choose "site with subdomains" for them: it is the
+default rule in a Bitwarden export.
+
+| Rule | What matches | What for |
+| --- | --- | --- |
+| Site with subdomains | `example.com` and any of its subdomains | One login for all subdomains |
+| **Host name** | The same name and port; an address without a port means the standard port. `www.example.com` and `example.com` count as one name | We recommend it for new entries |
+| Starts with | The same protocol, name and port, and the path starts with the given one | Several services on one name |
+| Exact address | The whole address together with path and parameters | Rare cases |
+| Regular expression | An address that matched the expression | For the experienced, with a warning about the risk |
+| Never | Nothing | Do not offer the entry on this address |
+
+When the app offers to save a new password, the owner sees the address as it
+will go into the entry. One button saves. Another form and editing by hand are
+under the "Change" link. The default form is set in the settings. An example for
+the page `https://login.shop.example.com:8443/auth/signin?next=cart`:
+
+| Form | What will go into the entry | What for |
+| --- | --- | --- |
+| Site domain | `https://example.com` | One login for all subdomains |
+| **Host name** | `https://login.shop.example.com:8443` | We recommend it: short and nothing extra |
+| Address without parameters | `https://login.shop.example.com:8443/auth/signin` | The "Open site" button leads straight to the login page |
+| Full address | Everything, with `?next=cart` and the part after `#` | The login page does not open without parameters |
+
+1. Before saving, the agent checks that the entry will match the page from which
+   it is saved. If not, it offers another matching rule. For example, a site
+   domain needs the rule "site with subdomains".
+2. In the parameters and in the part after `#` there are sometimes one-time
+   codes, for example in a password reset link. So when the full address is
+   chosen, the app shows them and warns.
+3. The protocol is always saved, the port only if it is not standard. A name and
+   password written into the address itself are dropped.
+4. If the form is in a frame of another site, the address of that frame goes
+   into the entry: the password goes there.
+5. If there is already an entry on this site with the same user name, the app
+   offers to update it or to add the address to it, not to create a second one.
+   The previous addresses do not change by themselves.
+6. The address form of an existing entry is changed in its card. After an import
+   many entries can be brought to one form at once: the app shows a "was → will
+   be" list and changes only what is ticked. Addresses with the rules "starts
+   with", "exact address" and "regular expression" do not get into this list.
+7. On Android the system does not report the port and path. So only the first
+   two forms are available there, a saved address means the standard port, and
+   the rule "host name" does not compare ports. Entries with the rules "starts
+   with", "exact address" and "regular expression" are not offered there by
+   themselves; they are chosen in the window of the app.
+
+### Fill on page load
+
+Off by default. The owner can turn it on for chosen entries or for all. Then the
+extension puts in the user name and password as soon as the page has loaded, but
+does not press the login button. Phones have no such setting: there filling
+always starts with a tap.
+
+The price of the convenience: if the site itself is compromised, malicious code
+on the page will get the password without the owner taking part. The app says so
+when it is turned on and asks for the vault password.
+
+Even in the turned-on mode all the conditions must be met:
+
+1. The vault is open, the page is loaded over HTTPS, the address matched by the
+   rule "host name" or "exact address". The other rules do not work here.
+2. The form is on the page itself, not in a frame, and its fields are visible.
+3. Exactly one entry matches. If there are several, the owner chooses.
+4. The entry does not require confirmation: such ones still wait for a touch or
+   biometrics.
+5. It is a login form, not a sign-up or password change form. A TOTP code is not
+   put in by itself.
+6. For one opening of a page each field is filled once: many sites ask for the
+   user name and the password one after the other. If the vault was opened after
+   the page had loaded, filling also happens.
+7. The tab is open in front of the owner now. In background tabs filling waits
+   until they are opened.
+
+The "fill at once" marker is stored in the entry, and the mode itself is enabled
+on each device separately. So a compromised device will not enable it on the
+others.
+
+### Agent
+
+- **Locking:** by time and by events that the owner chooses, see the section
+  "Settings".
+- **Who can address it:** only programs of the same user. On macOS and Windows
+  the agent checks the signature of the program. On Linux there is no reliable
+  check, and the documentation says so.
+- **Frequent handing out:** if many different entries are requested within a
+  short time, by default more than 10 in 5 minutes or more than 40 in a day, the
+  agent asks to confirm that it is the owner. Fill on page load is counted too.
+- **Command line:** gets passwords only after a permission for this terminal
+  window. The permission lasts until the vault is locked. Without it any program
+  of the user would read passwords through our own command. Everything that runs
+  in this window gets the permission, including the install script of someone
+  else's package, and the app warns about this.
+- **Network:** closed to the agent by means of the OS where they exist, not only
+  by a ban on network crates.
+- **Memory:** pages with keys do not get into the swap file, process dumps are
+  forbidden, reading of memory by other programs is closed by the means of each
+  OS.
+- **Clipboard:** cleared after a set time. The item is marked as secret where
+  the OS can do that.
+- **Search** runs in the memory of the agent. Titles and addresses are not
+  written to disk in plaintext, except the list for the iPhone suggestions and
+  AutoFill on macOS.
