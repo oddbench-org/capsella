@@ -236,3 +236,24 @@ fn every_row_of_the_design_is_listed() {
         assert!(may_take || item.decision == "anew", "{item:?}");
     }
 }
+
+/// Sources that later tasks look at, whether or not the design names them.
+#[test]
+fn more_sources_are_judged() {
+    let inventory = inventory();
+    let items = decisions(&inventory);
+    for place in [
+        "kamori packages/kamori-crypto/src/v2/log/",
+        "clatra crates/core/src/memory.rs",
+        "clatra crates/vfs/src/state.rs",
+        "clatra crates/manifest-sim/src/sync.rs",
+        "clatra crates/format-ref/src/rules.rs",
+        "clatra crates/storage/src/layout.rs",
+        "clatra vectors/",
+    ] {
+        assert!(
+            items.iter().any(|item| item.source.is_in(place)),
+            "no item for {place}"
+        );
+    }
+}
