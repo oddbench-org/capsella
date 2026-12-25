@@ -52,4 +52,5 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo xtask licenses
 cargo xtask scenarios
+cargo xtask links
 ```

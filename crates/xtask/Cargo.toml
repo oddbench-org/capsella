@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+pulldown-cmark = { version = "0.13.6", default-features = false }
 serde_json = "1.0.157"
 
 [dev-dependencies]
