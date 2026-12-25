@@ -7,7 +7,9 @@
 //! - HTML links (`href`, `src`) and whatever is inside a comment are not
 //!   checked, and HTML anchors (`<a name>`, `id`) are not found;
 //! - emoji names such as `:smile:` and characters such as `²` in a heading may
-//!   give an anchor that differs from GitHub's.
+//!   give an anchor that differs from GitHub's;
+//! - front matter is read as ordinary text, so a `#` line in it, or its last
+//!   line, counts as a heading.
 
 use std::ffi::OsString;
 use std::fs;
@@ -90,9 +92,7 @@ struct Document {
 fn parse(text: &str) -> Document {
     let mut document = Document::default();
     let line = |at: usize| text[..at].matches('\n').count() + 1;
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES;
     let mut missing = |broken: BrokenLink<'_>| -> Option<(CowStr<'_>, CowStr<'_>)> {
         // Brackets alone are ordinary text.
         if matches!(broken.link_type, LinkType::Reference | LinkType::Collapsed) {

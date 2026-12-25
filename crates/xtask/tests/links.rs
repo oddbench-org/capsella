@@ -392,6 +392,19 @@ fn fence_in_a_list_item_hides_nothing() {
     assert!(errors.contains("a.md:5: dead link `#build`"), "{errors}");
 }
 
+/// Two `---` lines in the middle of a file are two rules, not front matter.
+#[test]
+fn text_between_rules_is_not_skipped() {
+    let text = "text\n\n---\nSee [x](gone.md).\n\nMore [y](gone2.md).\n\n---\n";
+    let tree = Tree::new("rules", &[("a.md", text)]);
+
+    let (code, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("a.md:4: dead link `gone.md`"), "{errors}");
+    assert!(errors.contains("a.md:6: dead link `gone2.md`"), "{errors}");
+}
+
 #[test]
 fn more_than_one_root_is_a_usage_error() {
     let status = command(env!("CARGO_BIN_EXE_capsella-xtask"))
