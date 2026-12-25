@@ -146,8 +146,9 @@ has at that commit. Whether code is here is said only in `In this repository`.
 ### 6. Ways to sign in
 
 - anew, for `format`: `oddbench-org/clatra crates/core/src/people/ways.rs#L1-L623 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0`
-  Ways with a YubiKey and with pairs of secrets are needed. One rule is kept:
-  the words of a recovery sheet count only after they were typed back.
+  Ways with a YubiKey and with pairs of secrets are needed. One rule is kept in
+  another form: a recovery sheet counts only after the owner has said that it is
+  saved. The words are not typed back.
 - anew, for `crypto`: `oddbench-org/clatra crates/core/src/people/ways.rs#L625-L632 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0`
   A password is brought to NFC in its own place, with a limit on its length.
   These are a few lines, so there is no copy.
@@ -173,8 +174,9 @@ has at that commit. Whether code is here is said only in `In this repository`.
 - anew, for `model`: `oddbench-org/hikae crates/model/src/state.rs#L1-L735 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
   The state is a set of records with fields and labels, not a tree of files.
 - with changes, for `model`: `oddbench-org/hikae crates/model/src/log.rs#L1-L301 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
-  Entries wait for what their authors had seen, in whatever order they arrive,
-  and both branches of a log are kept. The rules for cut logs are others.
+  An entry waits for those that it names, in whatever order they arrive, and
+  both branches of a log are kept. The rules for cut logs are others: no entry
+  is written only to vouch for those of a removed device.
 - with changes, for `model`: `oddbench-org/hikae crates/model/src/log.rs#L539-L626 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
   This is how a waiting entry starts to act.
 - with changes, for `model`: `oddbench-org/hikae crates/model/src/log.rs#L1299-L1339 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
@@ -226,7 +228,8 @@ has at that commit. Whether code is here is said only in `In this repository`.
   What only a tree of folders needs goes. New files are for their owner only.
   The tests come along, because they check each guarantee.
 - with changes, for `disk`: `oddbench-org/clatra crates/storage/src/testing.rs#L1-L971 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0`
-  A full disk and a lost permission must be tested too. All present faults stay.
+  A full disk and a lost permission must be tested too, a lost permission also
+  for reading a file and for listing a folder. All present faults stay.
 - with changes, for `store`: `oddbench-org/clatra crates/storage/src/log.rs#L1-L241 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, Apache-2.0`
   Edits must be on disk before the answer. Each is sealed, and several can be
   written as one.
@@ -326,3 +329,24 @@ texts also go with every program that contains the lists.
   SHA-256 `3dbdc93d5f8829de0941744841730a09c106d0732e5ae0e98ca1d77be7ded66c`.
 
 ## Upstream changes
+
+- not needed, `f4f4a427aaef7ec19b351a998495c130340038dfaba18c17cd1e29853e548375`: `crates/cli/src/keys.rs`, `crates/core/src/header.rs`, `crates/core/src/types.rs`
+  One import and two comments have changed, none of them in the lines to be
+  taken.
+- not needed, `f4f4a427aaef7ec19b351a998495c130340038dfaba18c17cd1e29853e548375`: `crates/core/src/entry.rs`
+  The size steps to be taken are the same. What has changed is the order in
+  which an entry is opened, and that function is not taken.
+- not needed, `f4f4a427aaef7ec19b351a998495c130340038dfaba18c17cd1e29853e548375`: `crates/storage/src/disk.rs`
+  Failed reads are counted, for callers that take an error for a missing file.
+  No caller may do that here. Files are read and written as before.
+- not needed, `f4f4a427aaef7ec19b351a998495c130340038dfaba18c17cd1e29853e548375`: `crates/storage/src/testing.rs`
+  The same count, and folders whose names cannot be read. Such folders are
+  needed in tests here too, but with the error for a lost permission, so they
+  are added here together with it.
+- not needed, `8a738a23c1cc9d4fe77894ff96e9dddbc09956dbfff6edc13bfe5ccbbce0d239`: `crates/model/src/log.rs`
+  Two of the three parts to be taken are the same, and the first one has new
+  lines only for vouching. Here no entry is written only to vouch for those of a
+  removed device: the owner is asked, and until then no entry names them.
+- not needed, `f95db94a2af28b90ca0698f791c31b90b5fd8258b77d10140a60d4a5215781d3`: `crates/model/src/log.rs`
+  None of the lines to be taken has changed. Which lost entries a device asks
+  for, and when it may go on with its log, is written anew here.
