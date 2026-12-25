@@ -1,0 +1,67 @@
+//! `cargo xtask scenarios`, checked through the built binary on sample trees.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+/// A repository in a temporary folder, removed when dropped.
+struct Tree(PathBuf);
+
+impl Tree {
+    /// A tree with the document and one test file.
+    fn new(name: &str, document: &str, tests: &str) -> Tree {
+        let folder = format!("scenarios-{}-{name}", std::process::id());
+        let tree = Tree(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(folder));
+        fs::create_dir(&tree.0).expect("cannot create the tree");
+        tree.write("docs/scenarios.md", document);
+        tree.write("crates/sample/tests/sample.rs", tests);
+        tree
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let path = self.0.join(file);
+        fs::create_dir_all(path.parent().expect("no parent")).expect("cannot create a folder");
+        fs::write(path, text).expect("cannot write a file");
+    }
+
+    /// Runs the command on the tree; returns its exit code, stdout and stderr.
+    fn run(&self) -> (Option<i32>, String, String) {
+        text(
+            Command::new(env!("CARGO_BIN_EXE_capsella-xtask"))
+                .arg("scenarios")
+                .arg(&self.0)
+                .output()
+                .expect("cannot run xtask"),
+        )
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn text(output: Output) -> (Option<i32>, String, String) {
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn scenario_without_test_fails() {
+    let tree = Tree::new(
+        "no-test",
+        "# Scenarios\n\n### open_vault\n\nGiven a vault.\n\n### close_vault\n",
+        "// scenario: close_vault\n#[test]\nfn close() {}\n",
+    );
+
+    let (code, _, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    let expected = "docs/scenarios.md:3: scenario `open_vault` has no test";
+    assert!(errors.contains(expected), "{errors}");
+    assert!(!errors.contains("close_vault"), "{errors}");
+}
