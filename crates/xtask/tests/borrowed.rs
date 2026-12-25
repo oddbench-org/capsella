@@ -447,6 +447,11 @@ fn copy_is_compared_at_its_commit() {
     sample.commit("capsella");
     assert_eq!(sample.run(), (Some(0), String::new()));
 
+    // Two files, but one line, and only the first copy under it was compared.
+    let output = String::from_utf8_lossy(&sample.output().stdout).into_owned();
+    let expected = "provenance lines: 1, each compared in the commit that brought it";
+    assert_eq!(output, format!("borrowed: {expected}\n"));
+
     let whole = sample.line("clatra crates/core/src/cbor.rs#L1-L7");
     let changed = source_text().replace("Numbers", "Numbers ");
     sample.write(&format!("capsella/{new}"), &format!("{whole}\n{changed}"));
