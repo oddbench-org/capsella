@@ -356,3 +356,13 @@ fn stray_backtick_hides_no_link() {
     assert!(errors.contains("a.md:10: dead link `two`"), "{errors}");
     assert_eq!(errors.matches("dead link").count(), 2, "{errors}");
 }
+
+#[test]
+fn number_sign_alone_starts_no_heading() {
+    let tree = Tree::new("number", &[("a.md", "a `b\n#1 c` [d](gone) `e`\n")]);
+
+    let (code, errors) = tree.run();
+
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("a.md:2: dead link `gone`"), "{errors}");
+}
