@@ -211,13 +211,16 @@ fn cannot_read(path: &Path, error: std::io::Error) -> String {
     format!("cannot read {}: {error}", path.display())
 }
 
-/// Adds every `.rs` file under `folder`, at any depth.
+/// Adds every `.rs` file under `folder`, at any depth. Folders named `target`
+/// hold build output and are left out.
 fn sources(folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
     for entry in fs::read_dir(folder).map_err(|error| cannot_read(folder, error))? {
         let path = entry.map_err(|error| cannot_read(folder, error))?.path();
         let metadata = fs::metadata(&path).map_err(|error| cannot_read(&path, error))?;
         if metadata.is_dir() {
-            sources(&path, found)?;
+            if path.file_name() != Some("target".as_ref()) {
+                sources(&path, found)?;
+            }
         } else if path.extension() == Some("rs".as_ref()) {
             found.push(path);
         }
