@@ -1,0 +1,25 @@
+# Checked with `cargo deny check licenses sources`.
+
+[graph]
+all-features = true
+
+[licenses]
+allow = [
+    "GPL-3.0-only",
+    "Apache-2.0",
+    "MIT",
+    "BSD-3-Clause",
+    "ISC",
+    "CC0-1.0",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+# Dependencies of tests only are checked too.
+include-dev = true
+unused-allowed-license = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
