@@ -150,3 +150,13 @@ fn unreadable_file_is_an_error() {
     assert_eq!(code, Some(1), "{errors}");
     assert!(errors.contains("cannot read a.md"), "{errors}");
 }
+
+#[test]
+fn web_links_are_not_opened() {
+    let text = "[a](http://x.invalid/) [b](HTTPS://x.invalid/a.md#b) [c](mailto:a@x.invalid)\n";
+    let tree = Tree::new("web", &[("a.md", text)]);
+    assert_eq!(tree.run(), (Some(0), String::new()));
+
+    let other = Tree::new("scheme", &[("a.md", "[a](ftp://x.invalid/)\n")]);
+    assert_eq!(other.run().0, Some(1));
+}

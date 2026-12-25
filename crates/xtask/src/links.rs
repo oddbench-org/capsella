@@ -24,6 +24,16 @@ fn tracked(root: &Path) -> Result<Vec<String>, String> {
     Ok(list.split_terminator('\0').map(str::to_string).collect())
 }
 
+/// Whether the link points to the web or to a mail box.
+fn external(link: &str) -> bool {
+    let scheme = link.split_once(':').map(|(scheme, _)| scheme);
+    scheme.is_some_and(|scheme| {
+        ["http", "https", "mailto"]
+            .iter()
+            .any(|known| scheme.eq_ignore_ascii_case(known))
+    })
+}
+
 /// The destinations of the links and images, with their line numbers.
 fn parse(text: &str) -> Vec<(usize, String)> {
     let mut links = Vec::new();
@@ -72,7 +82,7 @@ fn check(root: &Path) -> Result<(), String> {
         let folder = root.join(file);
         let folder = folder.parent().unwrap_or(root);
         for (line, link) in parse(&read(root, file)?) {
-            if !folder.join(&link).exists() {
+            if !external(&link) && !folder.join(&link).exists() {
                 problems.push(format!("{file}:{line}: dead link `{link}`"));
             }
         }
