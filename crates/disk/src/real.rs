@@ -183,8 +183,12 @@ impl Flushes {
     }
 
     fn flush(&self, file: &File) -> io::Result<()> {
+        self.count(|| flush_drive(file))
+    }
+
+    fn count(&self, flush: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         let failed = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        flush_drive(file).inspect_err(|_| {
+        flush().inspect_err(|_| {
             failed.fetch_add(1, Ordering::Relaxed);
         })
     }
@@ -489,13 +493,18 @@ mod tests {
     #[test]
     fn count_waits_for_flushes_that_can_still_fail() {
         let flushes = Flushes::new();
+        let (started, has_started) = std::sync::mpsc::channel();
         std::thread::scope(|threads| {
-            let running = flushes.0.read().unwrap();
-            let asked = threads.spawn(|| flushes.failed());
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            running.fetch_add(1, Ordering::Relaxed);
-            drop(running);
-            assert_eq!(asked.join().unwrap(), 1);
+            let running = threads.spawn(|| {
+                flushes.count(|| {
+                    started.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    Err(ErrorKind::Other.into())
+                })
+            });
+            has_started.recv().unwrap();
+            assert_eq!(flushes.failed(), 1);
+            running.join().unwrap().unwrap_err();
         });
     }
 }
