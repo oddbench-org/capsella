@@ -38,11 +38,45 @@ use system::Place;
 #[derive(Clone, Debug)]
 pub struct RealDisk {
     root: PathBuf,
+    is_shared: bool,
 }
 
 impl RealDisk {
+    /// Files only for their owner: on Unix a new file has the mode 0600 and a new
+    /// directory 0700 from the start; the umask can only take more away.
     pub fn new(root: impl Into<PathBuf>) -> RealDisk {
-        RealDisk { root: root.into() }
+        RealDisk {
+            root: root.into(),
+            is_shared: false,
+        }
+    }
+
+    /// Files for everybody who may use this folder: on Unix a new file and a new
+    /// directory get the mode and the group of the directory they are made in, whatever
+    /// the umask is. But no file can be executed, and the owner can always read and
+    /// write. A renamed file keeps what it has. Where the system refuses a mode, as on
+    /// FAT32, what it gives by itself stays.
+    ///
+    /// On Linux only a member can give something to the group of the directory. If the
+    /// user is not one, nobody else gets more than both this group and everybody have
+    /// in the directory. With 2770 that is nothing: then the others cannot read what
+    /// this user makes in a new subdirectory.
+    ///
+    /// On Linux a default access list goes before the mode. It is followed as by any
+    /// other program, so the user's own group can get more than it has there. A list
+    /// for the directory alone is not passed on: whoever it names gets what their group
+    /// or everybody gets, be it more or less.
+    ///
+    /// macOS does not show set-group-id on an SMB drive, and shows its top directory as
+    /// 0700 whatever the server has. If the server takes modes from macOS, files made
+    /// there are closed to other users.
+    ///
+    /// On Windows this is the same as [`RealDisk::new`].
+    pub fn shared(root: impl Into<PathBuf>) -> RealDisk {
+        RealDisk {
+            root: root.into(),
+            is_shared: true,
+        }
     }
 
     fn resolve(&self, path: &str) -> io::Result<Place> {
@@ -105,13 +139,16 @@ fn open_file(place: &Place, for_writing: bool) -> io::Result<File> {
 mod system {
     use std::{
         ffi::CStr,
-        os::fd::{AsFd, BorrowedFd, OwnedFd},
+        os::{
+            fd::{AsFd, BorrowedFd, OwnedFd},
+            unix::fs::fchown,
+        },
     };
 
     use rustix::{
         fs::{
-            AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, fcntl_setfl, mkdirat, openat,
-            renameat, renameat_with, statat, unlinkat,
+            AtFlags, CWD, Dir, FileType, Mode, OFlags, RawMode, RenameFlags, fchmod, fcntl_setfl,
+            fstat, mkdirat, openat, renameat, renameat_with, stat, statat, unlinkat,
         },
         io::{Errno, retry_on_intr},
         path::Arg,
@@ -132,9 +169,13 @@ mod system {
     const PASS: OFlags = OFlags::PATH.union(OFlags::DIRECTORY);
 
     /// Opens one folder after the other. Only the root may be a link.
+    ///
+    /// Each is looked at before: if the first thing that macOS does with a folder on a
+    /// network drive is to open it, its mode is shown as 0700 for some seconds.
     pub fn find(root: &Path, parts: &[&str]) -> io::Result<Place> {
         let (name, on_the_way) = parts.split_last().unwrap_or((&".", &[]));
         let flags = PASS | OFlags::CLOEXEC;
+        stat(root)?;
         let mut place = Place {
             folder: retry_on_intr(|| openat(CWD, root, flags, Mode::empty()))?,
             name: String::new(),
@@ -234,15 +275,139 @@ mod system {
         Ok(Some(node_kind(kind)))
     }
 
-    pub fn create_dir(place: &Place) -> io::Result<()> {
-        Ok(mkdirat(&place.folder, &place.name, Mode::RWXU)?)
+    pub fn create_dir(place: &Place, is_shared: bool) -> io::Result<()> {
+        let rights = Rights::of(place, is_shared, Mode::from_raw_mode(0o7777))?;
+        mkdirat(&place.folder, &place.name, rights.at_once)?;
+        if is_shared {
+            pass_rights_to_folder(place, rights);
+        }
+        Ok(())
     }
 
-    pub fn create_file(place: &Place) -> io::Result<File> {
+    pub fn create_file(place: &Place, is_shared: bool) -> io::Result<File> {
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
-        let mode = Mode::RUSR | Mode::WUSR;
-        let made = retry_on_intr(|| openat(&place.folder, &place.name, flags, mode))?;
+        let rights = Rights::of(place, is_shared, Mode::from_raw_mode(0o666))?;
+        let name = &place.name;
+        let made = retry_on_intr(|| openat(&place.folder, name, flags, rights.at_once))?;
+        if is_shared {
+            pass_rights(place, &made, rights);
+        }
         Ok(made.into())
+    }
+
+    /// For what is new in a folder.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Rights {
+        pub at_once: Mode,
+        /// When it has the group of the folder. `None` if the system does the rest.
+        pub then: Option<Mode>,
+    }
+
+    impl Rights {
+        fn of(place: &Place, is_shared: bool, possible: Mode) -> io::Result<Rights> {
+            if !is_shared {
+                let at_once = Mode::RWXU & possible;
+                return Ok(Rights {
+                    at_once,
+                    then: None,
+                });
+            }
+            let folder = &place.folder;
+            let mode = Mode::from_raw_mode(fstat(folder)?.st_mode) | Mode::RWXU;
+            let [own, for_new] = ["system.posix_acl_access", "system.posix_acl_default"]
+                .map(|name| access_list(folder, name));
+            Ok(Rights::from_folder(mode & possible, own, for_new))
+        }
+
+        /// From the mode of the folder and its two access lists.
+        pub fn from_folder(mode: Mode, own: List, for_new: List) -> Rights {
+            match for_new {
+                // The system follows it instead of the umask, and a change of the mode
+                // would go against it.
+                Ok(_) => Rights {
+                    at_once: mode,
+                    then: None,
+                },
+                Err(Errno::NODATA | Errno::NOTSUP) => {
+                    let mode = own.map_or(mode, |list| without_mask(mode, &list));
+                    Rights {
+                        at_once: for_any_group(mode),
+                        then: Some(mode),
+                    }
+                }
+                // It is not known whether there is one. Rather too little than too much.
+                Err(_) => Rights {
+                    at_once: for_any_group(mode),
+                    then: None,
+                },
+            }
+        }
+    }
+
+    type List = rustix::io::Result<Vec<u8>>;
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn access_list(folder: &OwnedFd, name: &str) -> List {
+        use std::os::fd::AsRawFd;
+        // A folder that is only passed does not tell it by itself.
+        let path = format!("/proc/self/fd/{}", folder.as_raw_fd());
+        // The longest that Linux allows.
+        let mut list = vec![0; 1 << 16];
+        let len = rustix::fs::getxattr(path, name, &mut list[..])?;
+        list.truncate(len);
+        Ok(list)
+    }
+
+    /// Elsewhere a list is apart from the mode, and nothing here changes it.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn access_list(_: &OwnedFd, _: &str) -> List {
+        Err(Errno::NODATA)
+    }
+
+    /// If a folder has an access list, its mode does not show what the group may do, but
+    /// the most that the group or anybody named in the list may.
+    fn without_mask(mode: Mode, list: &[u8]) -> Mode {
+        // After four bytes come eight for each entry: whose it is, the rights, a number.
+        let (entries, _) = list.get(4..).unwrap_or_default().as_chunks::<8>();
+        let group = entries.iter().find(|entry| entry[0] == 4);
+        let group = RawMode::from(group.map_or(0, |entry| entry[2])) << 3;
+        mode & (Mode::from_raw_mode(group) | !Mode::RWXG)
+    }
+
+    /// As long as something has the group of its maker, nobody but the owner gets more
+    /// than both the group of the folder and everybody get there.
+    fn for_any_group(mode: Mode) -> Mode {
+        let bits = mode.bits();
+        let both = bits & (bits >> 3) & 0o7;
+        Mode::from_raw_mode(bits & !0o77 | both << 3 | both)
+    }
+
+    /// Adds what was kept back. A file system without such rights can refuse or show
+    /// more than was asked for: then its own rights hold.
+    pub fn pass_rights(place: &Place, made: &OwnedFd, rights: Rights) {
+        let (Ok(folder), Ok(has)) = (fstat(&place.folder), fstat(made)) else {
+            return;
+        };
+        // Linux takes the group of the user, if the folder has no set-group-id.
+        let has_group =
+            has.st_gid == folder.st_gid || fchown(made, None, Some(folder.st_gid)).is_ok();
+        let Some(mode) = rights.then else { return };
+        let mode = if has_group { mode } else { for_any_group(mode) };
+        if !Mode::from_raw_mode(has.st_mode).contains(mode) {
+            let _ = fchmod(made, mode);
+        }
+    }
+
+    /// The new folder is empty. Another one can have its name by now, as a private one
+    /// of the same owner.
+    pub fn pass_rights_to_folder(place: &Place, rights: Rights) {
+        let is_dot = |name: &CStr| matches!(name.to_bytes(), b"." | b"..");
+        if let Ok(made) = open(place, OFlags::RDONLY | OFlags::DIRECTORY)
+            && let Ok(mut inside) = Dir::read_from(&made)
+            && inside.all(|entry| entry.is_ok_and(|entry| is_dot(entry.file_name())))
+        {
+            pass_rights(place, &made, rights);
+        }
     }
 
     pub fn rename(from: &Place, to: &Place) -> io::Result<()> {
@@ -271,13 +436,15 @@ mod system {
 #[cfg(not(unix))]
 mod system {
     use std::fs::{self, OpenOptions};
-    pub use std::fs::{create_dir, remove_file, rename};
+    pub use std::fs::{remove_file, rename};
 
     use super::*;
 
     pub type Place = PathBuf;
 
     pub fn find(root: &Path, parts: &[&str]) -> io::Result<Place> {
+        // One that is missing is an error for every call, as on Unix.
+        fs::metadata(root)?;
         let mut full = root.to_path_buf();
         for part in parts {
             full.push(part);
@@ -328,7 +495,11 @@ mod system {
         Ok(found)
     }
 
-    pub fn create_file(place: &Path) -> io::Result<File> {
+    pub fn create_dir(place: &Path, _is_shared: bool) -> io::Result<()> {
+        fs::create_dir(place)
+    }
+
+    pub fn create_file(place: &Path, _is_shared: bool) -> io::Result<File> {
         OpenOptions::new().write(true).create_new(true).open(place)
     }
 
@@ -441,11 +612,12 @@ impl Disk for RealDisk {
     }
 
     fn create_dir(&self, path: &str) -> io::Result<()> {
-        system::create_dir(&self.resolve(path)?)
+        system::create_dir(&self.resolve(path)?, self.is_shared)
     }
 
     fn create(&self, path: &str, content: &[u8]) -> io::Result<()> {
-        system::create_file(&self.resolve(path)?)?.write_all(content)
+        let mut file = system::create_file(&self.resolve(path)?, self.is_shared)?;
+        file.write_all(content)
     }
 
     fn write_at(&self, path: &str, offset: u64, bytes: &[u8]) -> io::Result<()> {
@@ -673,6 +845,21 @@ mod tests {
         system::open_folder(&pipe).unwrap_err();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn no_other_program_gets_what_is_open() {
+        let dir = TempDir::new();
+        let disk = RealDisk::new(dir.path());
+        let [file, root] = ["file", ""].map(|path| disk.resolve(path).unwrap());
+        let made = system::create_file(&file, false).unwrap();
+        let [reader, writer] = [false, true].map(|write| open_file(&file, write).unwrap());
+        let folder = system::open_folder(&root).unwrap();
+        for opened in [made, reader, writer, folder] {
+            let flags = rustix::io::fcntl_getfd(opened).unwrap();
+            assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
+        }
+    }
+
     /// Not every file system tells in the listing what has a name.
     #[cfg(unix)]
     #[test]
@@ -696,6 +883,86 @@ mod tests {
         // Otherwise the listing is enough.
         let told = kind(c"gone", FileType::Directory);
         assert_eq!(told, Some(NodeKind::Directory));
+    }
+
+    /// Whoever can write in the folder can swap the new one before it gets its rights.
+    #[cfg(unix)]
+    #[test]
+    fn folder_that_was_there_before_gets_no_rights() {
+        use rustix::fs::Mode;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = TempDir::new();
+        let disk = RealDisk::new(dir.path());
+        for name in ["new", "private", "empty"] {
+            disk.create_dir(name).unwrap();
+        }
+        disk.create("private/f", b"1").unwrap();
+        let link = disk.resolve("link").unwrap();
+        symlink("empty", dir.path().join("link")).unwrap();
+        let mode = Mode::from_raw_mode(0o750);
+        let rights = system::Rights {
+            at_once: mode,
+            then: Some(mode),
+        };
+        for place in ["new", "private"].map(|name| disk.resolve(name).unwrap()) {
+            system::pass_rights_to_folder(&place, rights);
+        }
+        system::pass_rights_to_folder(&link, rights);
+        let modes = ["new", "private", "empty"].map(|name| {
+            let found = dir.path().join(name).metadata().unwrap();
+            found.permissions().mode() & 0o777
+        });
+        assert_eq!(modes, [0o750, 0o700, 0o700]);
+    }
+
+    /// The folder may be closed to the group of the user.
+    #[cfg(unix)]
+    #[test]
+    fn group_of_the_user_gets_no_more_than_everybody() {
+        use rustix::{fs::Mode, io::Errno};
+        use system::Rights;
+        let modes = [
+            (0o664, 0o644),
+            (0o660, 0o600),
+            (0o2775, 0o2755),
+            (0o662, 0o622),
+            // Those in the group of the folder now count as everybody.
+            (0o646, 0o644),
+            (0o700, 0o700),
+        ];
+        for (mode, at_once) in modes {
+            let [mode, at_once] = [mode, at_once].map(Mode::from_raw_mode);
+            let rights = |for_new| Rights::from_folder(mode, Err(Errno::NODATA), Err(for_new));
+            let then = Some(mode);
+            assert_eq!(rights(Errno::NODATA), Rights { at_once, then });
+            // If it is not known what the folder gives, nothing is added.
+            let then = None;
+            assert_eq!(rights(Errno::NOENT), Rights { at_once, then });
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_that_is_refused_leaves_the_narrow_rights() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = TempDir::new();
+        let disk = RealDisk::new(dir.path());
+        disk.create("file", b"").unwrap();
+        // Only the system can give its own group to a file.
+        let place = RealDisk::new("/").resolve("file").unwrap();
+        let [at_once, then] = [0o600, 0o664].map(rustix::fs::Mode::from_raw_mode);
+        let rights = system::Rights {
+            at_once,
+            then: Some(then),
+        };
+        let file = disk.reader("file").unwrap();
+        system::pass_rights(&place, &file.into(), rights);
+        let [file, root] = [&dir.path().join("file"), Path::new("/")].map(|path| path.metadata());
+        let (file, root) = (file.unwrap(), root.unwrap());
+        // As root this shows that the group comes first.
+        let is_given = file.gid() == root.gid();
+        let mode = if is_given { 0o664 } else { 0o644 };
+        assert_eq!(file.mode() & 0o777, mode);
     }
 
     /// A program that is just being started has a copy of every open file, and with
