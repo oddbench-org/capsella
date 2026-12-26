@@ -50,10 +50,9 @@ impl std::fmt::Debug for Lock {
 /// Nothing is sure to survive a power loss before [`Disk::sync`] for the
 /// content of a file and [`Disk::sync_dir`] for the names in a directory.
 ///
-/// On Unix a new file has the mode 0600 and a new directory 0700 from the start;
-/// the umask can only take more away. An access list that a folder passes on still
-/// applies. On Windows both have the rights that the directory around them passes
-/// on.
+/// Who may use a new file or directory on Unix is chosen with [`RealDisk::new`] or
+/// [`RealDisk::shared`]. An access list that a folder passes on still applies. On
+/// Windows both have the rights that the directory around them passes on.
 ///
 /// On Linux whatever opens a file can answer `WouldBlock` while another program
 /// holds a lease on it, as a file server does.
@@ -81,6 +80,10 @@ pub trait Disk: Send + Sync {
     /// The same, but `AlreadyExists` if there is anything under the new name.
     /// Where the system or the file system has no such rename, what appears
     /// after a look at the name and before the rename is replaced.
+    ///
+    /// Where case is ignored, a file's own name in another case counts as taken,
+    /// except on APFS and HFS+. [`Disk::rename`] changes it on macOS and Windows; on
+    /// Linux it succeeds, but the old name stays.
     fn rename_new(&self, from: &str, to: &str) -> io::Result<()>;
     fn remove_file(&self, path: &str) -> io::Result<()>;
     /// Waits until the content of a file is safe on the drive.

@@ -18,6 +18,19 @@ fn guarantees_hold() {
     check(&RealDisk::new(dir.path()), cfg!(windows));
     let shared = TempDir::new();
     check(&Arc::new(RealDisk::new(shared.path())), cfg!(windows));
+    let for_all = TempDir::new();
+    check(&RealDisk::shared(for_all.path()), cfg!(windows));
+}
+
+#[test]
+fn missing_root_is_not_made() {
+    let dir = TempDir::new();
+    let root = dir.path().join("gone");
+    for disk in [RealDisk::new(&root), RealDisk::shared(&root)] {
+        assert_eq!(kind(disk.create_dir("")), ErrorKind::NotFound);
+        assert_eq!(kind(disk.create("f", b"1")), ErrorKind::NotFound);
+        assert!(!root.exists());
+    }
 }
 
 #[cfg(unix)]
