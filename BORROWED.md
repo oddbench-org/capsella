@@ -98,7 +98,7 @@ Commands: `cargo test --workspace --locked --no-fail-fast` and, with Python
 | `tools/check-vectors` | GPL-3.0-only | 5 | 0 | 0 |
 | `vectors` | GPL-3.0-only | - | - | - |
 
-### `oddbench-org/hikae` at `cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec`
+### `oddbench-org/hikae` at `240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913`
 
 The text of the `NOTICE` file there comes into this repository together with the
 first code. Commands: `cargo test --locked --no-fail-fast -p hikae-wire -p
@@ -187,37 +187,37 @@ has at that commit. Whether code is here is said only in `In this repository`.
 
 ### 7. Journal: header, sizes, chain and order of checks
 
-- with changes, for `format`: `oddbench-org/hikae crates/crypto/src/entry.rs#L1-L380 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- with changes, for `format`: `oddbench-org/hikae crates/crypto/src/entry.rs#L1-L380 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   The order of checks, the padding and the chain stay. The bytes are CBOR,
   hashes are SHA-256, and keys come from HKDF-SHA-512.
-- anew, for `format`: `oddbench-org/hikae crates/wire/src/entry.rs#L1-L189 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- anew, for `format`: `oddbench-org/hikae crates/wire/src/entry.rs#L1-L189 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   All of it reads and writes protobuf, and the entry has other fields.
-- with changes, for `format`: `oddbench-org/hikae crates/wire/src/limits.rs#L3-L11 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- with changes, for `format`: `oddbench-org/hikae crates/wire/src/limits.rs#L3-L11 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   The four sizes stay. The limit on a body follows from Capsella's own header.
-- anew, for `format`: `oddbench-org/hikae proto/entry.proto#L1-L751 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- anew, for `format`: `oddbench-org/hikae proto/entry.proto#L1-L751 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   The specification describes CBOR and other operations.
 
 ### 8. Versions, conflicts and deletions
 
-- anew, for `model`: `oddbench-org/hikae crates/model/src/versions.rs#L1-L526 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- anew, for `model`: `oddbench-org/hikae crates/model/src/versions.rs#L1-L526 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   Versions belong to the fields of a record. There are no folders or pins.
-- anew, for `model`: `oddbench-org/hikae crates/model/src/state.rs#L1-L735 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- anew, for `model`: `oddbench-org/hikae crates/model/src/state.rs#L1-L735 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   The state is a set of records with fields and labels, not a tree of files.
-- with changes, for `model`: `oddbench-org/hikae crates/model/src/log.rs#L1-L301 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- with changes, for `model`: `oddbench-org/hikae crates/model/src/log.rs#L1-L301 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   An entry waits for those that it names, in whatever order they arrive, and
   both branches of a log are kept. The rules for cut logs are others: no entry
   is written only to vouch for those of a removed device.
-- with changes, for `model`: `oddbench-org/hikae crates/model/src/log.rs#L539-L626 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- with changes, for `model`: `oddbench-org/hikae crates/model/src/log.rs#L539-L626 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   This is how a waiting entry starts to act.
-- with changes, for `model`: `oddbench-org/hikae crates/model/src/log.rs#L1299-L1339 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- with changes, for `model`: `oddbench-org/hikae crates/model/src/log.rs#L1299-L1339 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   An entry in a wrong place is refused, and what is known best about an entry
   stays. The rest of the file is written anew where it is needed.
-- anew, for `model`: `oddbench-org/hikae crates/model/src/input.rs#L1-L90 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- anew, for `model`: `oddbench-org/hikae crates/model/src/input.rs#L1-L90 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   An entry can be open, locked, damaged or of a newer format here too, but its
   content is different.
-- anew, for `model`: `oddbench-org/hikae crates/sim/src/story.rs#L1-L769 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- anew, for `model`: `oddbench-org/hikae crates/sim/src/story.rs#L1-L769 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   Histories change fields. Steps have numbers here too, so one can be shortened.
-- anew, for `model`: `oddbench-org/hikae crates/sim/src/scenarios.rs#L1-L4050 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- anew, for `model`: `oddbench-org/hikae crates/sim/src/scenarios.rs#L1-L4050 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   Branches, losses and late entries need cases for fields, worked out by hand.
 
 ### 9. Detecting hidden entries
@@ -303,11 +303,11 @@ has at that commit. Whether code is here is said only in `In this repository`.
 
 ### 16. Fuzzing, vector check in Python and dependency bans
 
-- with changes, for `fuzz`: `oddbench-org/hikae fuzz/src/lib.rs#L36-L61 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- with changes, for `fuzz`: `oddbench-org/hikae fuzz/src/lib.rs#L36-L61 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   The limit on memory must grow with the length of the input.
-- with changes, for `fuzz`: `oddbench-org/hikae fuzz/src/mutator.rs#L1-L362 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- with changes, for `fuzz`: `oddbench-org/hikae fuzz/src/mutator.rs#L1-L362 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   Changing a tree of fields stays. Reading and writing it must be CBOR.
-- with changes, for `fuzz`: `oddbench-org/hikae fuzz/run.sh#L1-L44 at cff6670c0ef6da927c21fd0fe955bb393f8913b85d11c8c51a9572c213906aec, Apache-2.0`
+- with changes, for `fuzz`: `oddbench-org/hikae fuzz/run.sh#L1-L44 at 240e965663b34577a79c8ef63791851aab756559bee6eee4ccc3813afd0ae913, Apache-2.0`
   Targets and the longest inputs are Capsella's.
 - anew, for `tools`: `oddbench-org/clatra tools/check-vectors/check.py#L1-L904 at 8d57c5c6585958989fffb759b589395dbf51f9bdbd71dd864aac442ee94903d1, GPL-3.0-only`
   The check must follow Capsella's specification and share no code with the
@@ -392,10 +392,10 @@ texts also go with every program that contains the lists.
 - not needed, `d6dba33b5c85f20e2b591f77e7a6fa23f0c71c379d63444e847cdc7a3e03baa6`: `crates/storage/tests/failed_flushes.rs`
   Only lines outside the copied ones have changed: the imports and the end, which
   stores a file of that project.
-- not needed, `8a738a23c1cc9d4fe77894ff96e9dddbc09956dbfff6edc13bfe5ccbbce0d239`: `crates/model/src/log.rs`
+- not needed, `ae4b5462bc72f2cb2685e76c1e9433edcac42942d9a30373f0a02670566dd813`: `crates/model/src/log.rs`
   Two of the three parts to be taken are the same, and the first one has new
   lines only for vouching. Here no entry is written only to vouch for those of a
   removed device: the owner is asked, and until then no entry names them.
-- not needed, `f95db94a2af28b90ca0698f791c31b90b5fd8258b77d10140a60d4a5215781d3`: `crates/model/src/log.rs`
+- not needed, `4ce44c7c80ff9e597bb0a8c1912529310de8ef66c7ec60002f14295279e2ade2`: `crates/model/src/log.rs`
   None of the lines to be taken has changed. Which lost entries a device asks
   for, and when it may go on with its log, is written anew here.

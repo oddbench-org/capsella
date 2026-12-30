@@ -1747,7 +1747,7 @@ device. A new version of the program raises it. It cannot be lowered.
 Hikae, Clatra and Kamori go on changing, so the table shows where to look, not
 what to copy. What is copied and what is written anew is recorded in
 `BORROWED.md`. For example, on the evening of 23 December 2026 version and
-conflict rules appeared in Hikae (`6ac3456`), and members and unlock methods in
+conflict rules appeared in Hikae (`2725d1d`), and members and unlock methods in
 the Clatra core (`e956e28`). The Kamori code was looked through at `b66f974`.
 
 Everything that goes into the libraries is under Apache 2.0 in its sources,
